@@ -54,6 +54,10 @@ const permissionsToEnsure = [
     key: 'android.permission.READ_EXTERNAL_STORAGE',
     xml: '    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />',
   },
+  {
+    key: 'android.permission.VIBRATE',
+    xml: '    <uses-permission android:name="android.permission.VIBRATE" />',
+  },
 ];
 
 const missingXml = permissionsToEnsure

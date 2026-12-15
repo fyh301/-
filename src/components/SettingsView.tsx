@@ -1,22 +1,32 @@
+import { useState } from 'react';
 import {
+  Bookmark,
   Check,
+  ChevronRight,
+  CircleDot,
   Flower2,
+  Grid3x3,
+  Hand,
   HardDrive,
   Moon,
+  RefreshCw,
   RotateCcw,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Sun,
   Trash2,
-  Upload,
 } from 'lucide-react';
 import type {
   AppPreferences,
   CleanupStats,
   CompressionPreset,
+  GridFileSizeMode,
+  LivePhotoAutoplayMode,
+  OrganizeStartPosition,
   ThemeMode,
 } from '../types/photo';
+import { triggerLightBubbleHaptic } from '../native/androidAlbumBridge';
 import { COMPRESSION_PRESET_META, formatBytes } from '../utils/photoEngine';
 import { PWAInstallCard } from './PWAInstallCard';
 
@@ -26,13 +36,32 @@ interface SettingsViewProps {
   isNativeAndroid: boolean;
   onChangeTheme: (theme: ThemeMode) => void;
   onChangeDefaultPreset: (preset: CompressionPreset) => void;
+  onUpdatePreferences: (patch: Partial<AppPreferences>) => void;
   onScanNativeGallery: () => void;
-  onTriggerImport: () => void;
   onOpenTrash: () => void;
   onResetDemo: () => void;
 }
 
 const PRESET_OPTIONS: CompressionPreset[] = ['high', 'balanced', 'low'];
+
+type PickerKey = 'livePhotoAutoplay' | 'organizeStartPosition' | 'gridShowFileSize' | null;
+
+const LIVE_PHOTO_OPTIONS: Array<{ value: LivePhotoAutoplayMode; label: string }> = [
+  { value: 'off', label: '关' },
+  { value: 'full', label: '完整播放' },
+  { value: 'brief', label: '短暂预览' },
+];
+
+const START_POSITION_OPTIONS: Array<{ value: OrganizeStartPosition; label: string }> = [
+  { value: 'first_unreviewed', label: '第一张未整理' },
+  { value: 'last_viewed', label: '上次浏览位置' },
+];
+
+const GRID_SIZE_OPTIONS: Array<{ value: GridFileSizeMode; label: string }> = [
+  { value: 'off', label: '关' },
+  { value: 'compress', label: '压缩' },
+  { value: 'all', label: '全部' },
+];
 
 export function SettingsView({
   preferences,
@@ -40,13 +69,23 @@ export function SettingsView({
   isNativeAndroid,
   onChangeTheme,
   onChangeDefaultPreset,
+  onUpdatePreferences,
   onScanNativeGallery,
-  onTriggerImport,
   onOpenTrash,
   onResetDemo,
 }: SettingsViewProps) {
+  const [openPicker, setOpenPicker] = useState<PickerKey>(null);
+
   const totalSavedBytes =
     stats.permanentlyFreedBytes + stats.totalCompressedSavedBytes;
+
+  const livePhotoLabel =
+    LIVE_PHOTO_OPTIONS.find((o) => o.value === preferences.livePhotoAutoplay)?.label ?? '关';
+  const startPositionLabel =
+    START_POSITION_OPTIONS.find((o) => o.value === preferences.organizeStartPosition)?.label ??
+    '第一张未整理';
+  const gridFileSizeLabel =
+    GRID_SIZE_OPTIONS.find((o) => o.value === preferences.gridShowFileSize)?.label ?? '压缩';
 
   return (
     <div className="max-w-4xl mx-auto px-4 md:px-8 pt-4 md:pt-7 pb-28 md:pb-12 space-y-5">
@@ -57,7 +96,7 @@ export function SettingsView({
             设置
           </h1>
           <p className="text-xs md:text-sm text-[#526071] dark:text-[#9AA6B2] mt-0.5">
-            自定义界面外观、批量压缩默认档位与本地相册数据
+            自定义整理交互、界面外观、压缩档位与本地相册数据
           </p>
         </div>
 
@@ -76,6 +115,119 @@ export function SettingsView({
           <span className="font-mono-num">{stats.trashedCount}</span>
         </button>
       </div>
+
+      {/* 4 Core Organize & Interaction Settings (Matches User Red-Box Reference) */}
+      <section
+        aria-label="整理与浏览偏好"
+        data-testid="settings-organize-prefs"
+        className="frost-card rounded-[28px] overflow-hidden divide-y divide-[#EAECF0]/80 dark:divide-white/10"
+      >
+        {/* 1. 实况照片自动播放 */}
+        <button
+          type="button"
+          data-testid="pref-live-photo-btn"
+          onClick={() => setOpenPicker('livePhotoAutoplay')}
+          className="w-full min-h-[60px] px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-black/[0.02] dark:hover:bg-white/[0.04] transition-colors"
+        >
+          <div className="flex items-center gap-3.5 min-w-0">
+            <span className="w-9 h-9 rounded-[11px] bg-[#3B82F6] text-white flex items-center justify-center shrink-0 shadow-xs">
+              <CircleDot className="w-[19px] h-[19px]" aria-hidden="true" />
+            </span>
+            <span className="text-[15px] font-medium text-[#101828] dark:text-[#F0F6FC] truncate">
+              实况照片自动播放
+            </span>
+          </div>
+          <div className="flex items-center gap-1 text-sm text-[#667085] dark:text-[#9AA6B2] shrink-0">
+            <span data-testid="pref-live-photo-value">{livePhotoLabel}</span>
+            <ChevronRight className="w-4 h-4 text-[#98A2B3]" aria-hidden="true" />
+          </div>
+        </button>
+
+        {/* 2. 整理起始位置 */}
+        <button
+          type="button"
+          data-testid="pref-start-pos-btn"
+          onClick={() => setOpenPicker('organizeStartPosition')}
+          className="w-full min-h-[60px] px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-black/[0.02] dark:hover:bg-white/[0.04] transition-colors"
+        >
+          <div className="flex items-center gap-3.5 min-w-0">
+            <span className="w-9 h-9 rounded-[11px] bg-[#3B82F6] text-white flex items-center justify-center shrink-0 shadow-xs">
+              <Bookmark className="w-[18px] h-[18px]" aria-hidden="true" />
+            </span>
+            <span className="text-[15px] font-medium text-[#101828] dark:text-[#F0F6FC] truncate">
+              整理起始位置
+            </span>
+          </div>
+          <div className="flex items-center gap-1 text-sm text-[#667085] dark:text-[#9AA6B2] shrink-0">
+            <span data-testid="pref-start-pos-value">{startPositionLabel}</span>
+            <ChevronRight className="w-4 h-4 text-[#98A2B3]" aria-hidden="true" />
+          </div>
+        </button>
+
+        {/* 3. 网格显示文件大小 */}
+        <button
+          type="button"
+          data-testid="pref-grid-size-btn"
+          onClick={() => setOpenPicker('gridShowFileSize')}
+          className="w-full min-h-[60px] px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-black/[0.02] dark:hover:bg-white/[0.04] transition-colors"
+        >
+          <div className="flex items-center gap-3.5 min-w-0">
+            <span className="w-9 h-9 rounded-[11px] bg-[#3B82F6] text-white flex items-center justify-center shrink-0 shadow-xs">
+              <Grid3x3 className="w-[18px] h-[18px]" aria-hidden="true" />
+            </span>
+            <span className="text-[15px] font-medium text-[#101828] dark:text-[#F0F6FC] truncate">
+              网格显示文件大小
+            </span>
+          </div>
+          <div className="flex items-center gap-1 text-sm text-[#667085] dark:text-[#9AA6B2] shrink-0">
+            <span data-testid="pref-grid-size-value">{gridFileSizeLabel}</span>
+            <ChevronRight className="w-4 h-4 text-[#98A2B3]" aria-hidden="true" />
+          </div>
+        </button>
+
+        {/* 4. 上滑删除触感反馈 */}
+        <div className="w-full min-h-[60px] px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <span className="w-9 h-9 rounded-[11px] bg-[#6366F1] text-white flex items-center justify-center shrink-0 shadow-xs">
+              <Hand className="w-[18px] h-[18px]" aria-hidden="true" />
+            </span>
+            <div className="min-w-0">
+              <span className="text-[15px] font-medium text-[#101828] dark:text-[#F0F6FC] block truncate">
+                上滑删除触感反馈
+              </span>
+              <span className="text-[11px] text-[#667085] dark:text-[#9AA6B2] block">
+                极轻微气泡触感震动
+              </span>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={preferences.swipeDeleteHaptics}
+            aria-label="上滑删除触感反馈"
+            data-testid="pref-haptics-switch"
+            onClick={() => {
+              const next = !preferences.swipeDeleteHaptics;
+              onUpdatePreferences({ swipeDeleteHaptics: next });
+              if (next) {
+                triggerLightBubbleHaptic();
+              }
+            }}
+            className={`relative w-[52px] h-[31px] rounded-full p-0.5 transition-colors duration-200 shrink-0 ${
+              preferences.swipeDeleteHaptics
+                ? 'bg-[#1677FF]'
+                : 'bg-[#D0D5DD] dark:bg-white/20'
+            }`}
+          >
+            <span
+              className={`block w-[27px] h-[27px] rounded-full bg-white shadow-sm transition-transform duration-200 ${
+                preferences.swipeDeleteHaptics ? 'translate-x-[21px]' : 'translate-x-0'
+              }`}
+            />
+          </button>
+        </div>
+      </section>
 
       {/* Savings Overview */}
       <section className="frost-card rounded-3xl p-5 md:p-6">
@@ -130,8 +282,8 @@ export function SettingsView({
         </div>
       </section>
 
-      {/* Install to Android / Phone Home Screen */}
-      <PWAInstallCard />
+      {/* Install to Android / Phone Home Screen (Web/PWA only; hidden inside installed Android APK) */}
+      {!isNativeAndroid && <PWAInstallCard />}
 
       {/* Theme Switch */}
       <section className="frost-card rounded-3xl p-5 md:p-6 space-y-4">
@@ -346,14 +498,18 @@ export function SettingsView({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div
+          className={`grid grid-cols-1 gap-3 ${
+            isNativeAndroid ? 'sm:grid-cols-2' : 'sm:grid-cols-3'
+          }`}
+        >
           <button
             type="button"
-            onClick={isNativeAndroid ? onScanNativeGallery : onTriggerImport}
+            onClick={onScanNativeGallery}
             className="min-h-[48px] px-4 py-3 rounded-2xl bg-[#1677FF] hover:bg-[#0E64DE] theme-primary-btn text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
           >
-            <Upload className="w-4 h-4" aria-hidden="true" />
-            <span>{isNativeAndroid ? '重新扫描手机相册' : '导入照片或视频'}</span>
+            <RefreshCw className="w-4 h-4" aria-hidden="true" />
+            <span>{isNativeAndroid ? '重新扫描本机相册' : '刷新相册授权状态'}</span>
           </button>
 
           <button
@@ -365,14 +521,17 @@ export function SettingsView({
             <span>打开回收站 ({stats.trashedCount})</span>
           </button>
 
-          <button
-            type="button"
-            onClick={onResetDemo}
-            className="min-h-[48px] px-4 py-3 rounded-2xl border border-[#DCE6F2] dark:border-white/10 bg-white/70 dark:bg-white/5 hover:bg-white dark:hover:bg-white/10 text-[#344054] dark:text-[#D0D7DE] text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
-          >
-            <RotateCcw className="w-4 h-4" aria-hidden="true" />
-            <span>重置样例相册</span>
-          </button>
+          {!isNativeAndroid && (
+            <button
+              type="button"
+              data-testid="settings-reset-demo-btn"
+              onClick={onResetDemo}
+              className="min-h-[48px] px-4 py-3 rounded-2xl border border-[#DCE6F2] dark:border-white/10 bg-white/70 dark:bg-white/5 hover:bg-white dark:hover:bg-white/10 text-[#344054] dark:text-[#D0D7DE] text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+            >
+              <RotateCcw className="w-4 h-4" aria-hidden="true" />
+              <span>重置样例相册</span>
+            </button>
+          )}
         </div>
       </section>
 
@@ -386,10 +545,108 @@ export function SettingsView({
             隐私与本地安全
           </h2>
           <p className="text-xs text-[#526071] dark:text-[#9AA6B2] leading-relaxed">
-            所有照片与视频的相似检测、整理进度与批量压缩均在您的设备本地浏览器内完成，绝不向外部服务器上传或存储任何个人影像。
+            所有照片与视频的相似检测、整理进度与批量压缩均在您的设备本地完成，绝不向外部服务器上传或存储任何个人影像。
           </p>
         </div>
       </section>
+
+      {/* Frosted Option Picker Popover Modal (Matches Reference Popover Screenshots) */}
+      {openPicker && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="settings-picker-modal"
+          className="fixed inset-0 z-50 bg-black/25 backdrop-blur-xs flex items-center justify-center p-6"
+          onClick={() => setOpenPicker(null)}
+        >
+          <div
+            className="w-full max-w-[290px] rounded-[28px] bg-white/92 dark:bg-[#1E2530]/95 backdrop-blur-2xl border border-white/85 dark:border-white/12 shadow-[0_18px_48px_rgba(16,24,40,0.2)] p-5 space-y-3.5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-center text-[15px] font-bold text-[#101828] dark:text-white pt-0.5">
+              {openPicker === 'livePhotoAutoplay'
+                ? '实况照片自动播放'
+                : openPicker === 'organizeStartPosition'
+                  ? '整理起始位置'
+                  : '网格显示文件大小'}
+            </h3>
+
+            <div className="space-y-2.5">
+              {openPicker === 'livePhotoAutoplay' &&
+                LIVE_PHOTO_OPTIONS.map((opt) => {
+                  const selected = preferences.livePhotoAutoplay === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      data-testid={`picker-opt-${opt.value}`}
+                      onClick={() => {
+                        onUpdatePreferences({ livePhotoAutoplay: opt.value });
+                        setOpenPicker(null);
+                      }}
+                      className={`w-full min-h-[48px] px-4 rounded-full text-[15px] font-semibold inline-flex items-center justify-center gap-1.5 transition-all active:scale-[0.98] ${
+                        selected
+                          ? 'bg-[#D6DCE5] dark:bg-white/25 text-[#101828] dark:text-white'
+                          : 'bg-[#E5E9F0] dark:bg-white/12 text-[#101828] dark:text-[#E2E8F0] hover:bg-[#D8DFE9] dark:hover:bg-white/20'
+                      }`}
+                    >
+                      {selected && <Check className="w-4 h-4" strokeWidth={2.5} aria-hidden="true" />}
+                      <span>{opt.label}</span>
+                    </button>
+                  );
+                })}
+
+              {openPicker === 'organizeStartPosition' &&
+                START_POSITION_OPTIONS.map((opt) => {
+                  const selected = preferences.organizeStartPosition === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      data-testid={`picker-opt-${opt.value}`}
+                      onClick={() => {
+                        onUpdatePreferences({ organizeStartPosition: opt.value });
+                        setOpenPicker(null);
+                      }}
+                      className={`w-full min-h-[48px] px-4 rounded-full text-[15px] font-semibold inline-flex items-center justify-center gap-1.5 transition-all active:scale-[0.98] ${
+                        selected
+                          ? 'bg-[#D6DCE5] dark:bg-white/25 text-[#101828] dark:text-white'
+                          : 'bg-[#E5E9F0] dark:bg-white/12 text-[#101828] dark:text-[#E2E8F0] hover:bg-[#D8DFE9] dark:hover:bg-white/20'
+                      }`}
+                    >
+                      {selected && <Check className="w-4 h-4" strokeWidth={2.5} aria-hidden="true" />}
+                      <span>{opt.label}</span>
+                    </button>
+                  );
+                })}
+
+              {openPicker === 'gridShowFileSize' &&
+                GRID_SIZE_OPTIONS.map((opt) => {
+                  const selected = preferences.gridShowFileSize === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      data-testid={`picker-opt-${opt.value}`}
+                      onClick={() => {
+                        onUpdatePreferences({ gridShowFileSize: opt.value });
+                        setOpenPicker(null);
+                      }}
+                      className={`w-full min-h-[48px] px-4 rounded-full text-[15px] font-semibold inline-flex items-center justify-center gap-1.5 transition-all active:scale-[0.98] ${
+                        selected
+                          ? 'bg-[#D6DCE5] dark:bg-white/25 text-[#101828] dark:text-white'
+                          : 'bg-[#E5E9F0] dark:bg-white/12 text-[#101828] dark:text-[#E2E8F0] hover:bg-[#D8DFE9] dark:hover:bg-white/20'
+                      }`}
+                    >
+                      {selected && <Check className="w-4 h-4" strokeWidth={2.5} aria-hidden="true" />}
+                      <span>{opt.label}</span>
+                    </button>
+                  );
+                })}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -173,6 +173,10 @@
   font-variant-numeric: tabular-nums;
 }
 
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
 .pb-safe {
   padding-bottom: max(0.25rem, env(safe-area-inset-bottom));
 }

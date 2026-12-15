@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { ImageOff } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Film, ImageOff } from 'lucide-react';
 import type { PhotoItem, ScreenshotKind } from '../types/photo';
 
 interface PhotoMediaProps {
@@ -191,6 +191,12 @@ export function PhotoMedia({
   darkSurface = false,
 }: PhotoMediaProps) {
   const [hasError, setHasError] = useState(false);
+  const [useThumbFallback, setUseThumbFallback] = useState(false);
+
+  useEffect(() => {
+    setHasError(false);
+    setUseThumbFallback(false);
+  }, [photo.id, photo.src, photo.thumbSrc]);
 
   if (photo.screenshotKind) {
     return (
@@ -203,16 +209,25 @@ export function PhotoMedia({
     );
   }
 
-  if (!photo.src || hasError) {
+  const activeSrc =
+    thumbnail || useThumbFallback
+      ? photo.thumbSrc || photo.src
+      : photo.src || photo.thumbSrc;
+
+  if (!activeSrc || hasError) {
     return (
       <div
         className={`w-full h-full flex flex-col items-center justify-center gap-2 p-4 text-center ${
           darkSurface
             ? 'bg-[#101828] text-[#9AA6B2]'
-            : 'bg-[#E9EFF6] text-[#526071]'
+            : 'bg-[#E9EFF6] dark:bg-[#1C232D] text-[#526071] dark:text-[#9AA6B2]'
         }`}
       >
-        <ImageOff className="w-7 h-7 opacity-60" aria-hidden="true" />
+        {photo.mediaType === 'video' ? (
+          <Film className="w-7 h-7 opacity-60" aria-hidden="true" />
+        ) : (
+          <ImageOff className="w-7 h-7 opacity-60" aria-hidden="true" />
+        )}
         <span className="text-xs font-medium line-clamp-2">{photo.title}</span>
       </div>
     );
@@ -238,16 +253,22 @@ export function PhotoMedia({
   return (
     <div
       className={`w-full h-full overflow-hidden ${
-        darkSurface ? 'bg-transparent' : 'bg-[#E9EFF6]'
+        darkSurface ? 'bg-transparent' : 'bg-[#E9EFF6] dark:bg-[#1C232D]'
       }`}
     >
       <img
-        src={photo.src}
+        src={activeSrc}
         alt={photo.title}
         referrerPolicy="no-referrer"
         draggable={draggable}
         loading={priority ? 'eager' : 'lazy'}
-        onError={() => setHasError(true)}
+        onError={() => {
+          if (!useThumbFallback && photo.thumbSrc && activeSrc !== photo.thumbSrc) {
+            setUseThumbFallback(true);
+          } else {
+            setHasError(true);
+          }
+        }}
         className={className}
         style={style}
       />

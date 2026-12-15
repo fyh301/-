@@ -50,6 +50,7 @@ interface CompressViewProps {
   storageBreakdown: StorageBreakdown;
   stats: CleanupStats;
   defaultPreset: CompressionPreset;
+  showGridFileSize?: boolean;
   onSetDefaultPreset: (preset: CompressionPreset) => void;
   onApplyCompression: (
     results: CompressionResultEntry[],
@@ -70,6 +71,7 @@ export function CompressView({
   storageBreakdown,
   stats,
   defaultPreset,
+  showGridFileSize = true,
   onSetDefaultPreset,
   onApplyCompression,
   onToggleFavorite,
@@ -578,13 +580,15 @@ export function CompressView({
                           </div>
                         )}
 
-                        {/* Bottom-left 4-color file size text (Matches User Screenshot 1) */}
-                        <span
-                          data-testid={`compress-size-${item.id}`}
-                          className={`absolute bottom-2 left-2.5 text-xs font-mono-num font-bold drop-shadow-sm pointer-events-none ${sizeColorClass}`}
-                        >
-                          {formatBytes(item.sizeBytes)}
-                        </span>
+                        {/* Bottom-left 4-color file size text (respects gridShowFileSize preference) */}
+                        {showGridFileSize && (
+                          <span
+                            data-testid={`compress-size-${item.id}`}
+                            className={`absolute bottom-2 left-2.5 text-xs font-mono-num font-bold drop-shadow-sm pointer-events-none ${sizeColorClass}`}
+                          >
+                            {formatBytes(item.sizeBytes)}
+                          </span>
+                        )}
 
                         {/* Bottom-right selection circle */}
                         <button

@@ -6,6 +6,7 @@ import android.app.PendingIntent;
 import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.ContentValues;
+import android.content.Context;
 import android.content.pm.PackageManager;
 import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
@@ -13,7 +14,13 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Build;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
 import android.provider.MediaStore;
+import android.util.Size;
+import android.view.HapticFeedbackConstants;
+import android.view.View;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.IntentSenderRequest;
 import androidx.activity.result.contract.ActivityResultContracts;
@@ -27,6 +34,8 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
@@ -35,7 +44,7 @@ import java.util.List;
 /**
  * 永恒相册 (com.yongheng.album) 原生 Android MediaStore 插件（纯 Java 实现，兼容 Capacitor 7）
  * 1. 自动申请 Android 13+ 照片/视频权限（兼容 Android 14+ 部分授权与 Android 12 及以下存储权限）
- * 2. 自动扫描手机系统相册的照片、截屏与视频（保留精确秒数以支持 <=2 秒极短片段识别）
+ * 2. 后台线程扫描手机相册并为视频/图片/HEIC 生成本地 JPEG 缩略图缓存，彻底解决 WebView 预览图不显示问题
  * 3. 调用 Android 11+ MediaStore.createTrashRequest 安全移入系统相册「最近删除」（保留 30 天）
  * 4. 支持图片三档原生压缩（低/中压缩保持原分辨率，高压缩降低分辨率）
  */
@@ -134,160 +143,290 @@ public class EternalAlbumPlugin extends Plugin {
         call.resolve(new JSObject().put("granted", hasAnyMediaAccess()));
     }
 
+    /**
+     * 为任意本机照片（含 HEIC/RAW/超清图）或视频生成本地 JPEG 缩略图缓存并返回 file:// URI
+     */
+    private String ensureCachedThumbnail(
+        ContentResolver resolver,
+        File thumbDir,
+        Uri mediaUri,
+        long mediaId,
+        boolean isVideo
+    ) {
+        String prefix = isVideo ? "vid_" : "img_";
+        File thumbFile = new File(thumbDir, prefix + mediaId + ".jpg");
+        if (thumbFile.exists() && thumbFile.length() > 0) {
+            return Uri.fromFile(thumbFile).toString();
+        }
+
+        Bitmap bmp = null;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                bmp = resolver.loadThumbnail(mediaUri, new Size(540, 540), null);
+            } else if (isVideo) {
+                bmp = MediaStore.Video.Thumbnails.getThumbnail(
+                    resolver,
+                    mediaId,
+                    MediaStore.Video.Thumbnails.MINI_KIND,
+                    null
+                );
+            } else {
+                bmp = MediaStore.Images.Thumbnails.getThumbnail(
+                    resolver,
+                    mediaId,
+                    MediaStore.Images.Thumbnails.MINI_KIND,
+                    null
+                );
+            }
+        } catch (Exception ignored) {
+            // Fallback below for images
+        }
+
+        if (bmp == null && !isVideo) {
+            try {
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                try (InputStream is = resolver.openInputStream(mediaUri)) {
+                    BitmapFactory.decodeStream(is, null, bounds);
+                }
+                int longest = Math.max(bounds.outWidth, bounds.outHeight);
+                int sampleSize = 1;
+                while (longest / sampleSize > 720) {
+                    sampleSize *= 2;
+                }
+                BitmapFactory.Options opts = new BitmapFactory.Options();
+                opts.inSampleSize = sampleSize;
+                try (InputStream is = resolver.openInputStream(mediaUri)) {
+                    bmp = BitmapFactory.decodeStream(is, null, opts);
+                }
+            } catch (Exception ignored) {
+                bmp = null;
+            }
+        }
+
+        if (bmp == null) {
+            return "";
+        }
+
+        try (FileOutputStream fos = new FileOutputStream(thumbFile)) {
+            bmp.compress(Bitmap.CompressFormat.JPEG, 82, fos);
+            fos.flush();
+            return Uri.fromFile(thumbFile).toString();
+        } catch (Exception ignored) {
+            return "";
+        } finally {
+            bmp.recycle();
+        }
+    }
+
+    /**
+     * 为 GIF 动图缓存原始动图文件（上限 20MB），确保在 WebView 滑动整理中自动循环播放动图
+     */
+    private String ensureCachedAnimatedGif(
+        ContentResolver resolver,
+        File thumbDir,
+        Uri mediaUri,
+        long mediaId,
+        long sizeBytes
+    ) {
+        if (sizeBytes <= 0 || sizeBytes > 20L * 1024L * 1024L) {
+            return "";
+        }
+        File gifFile = new File(thumbDir, "gif_" + mediaId + ".gif");
+        if (gifFile.exists() && gifFile.length() > 0) {
+            return Uri.fromFile(gifFile).toString();
+        }
+        try (InputStream is = resolver.openInputStream(mediaUri);
+             FileOutputStream fos = new FileOutputStream(gifFile)) {
+            if (is == null) return "";
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = is.read(buf)) != -1) {
+                fos.write(buf, 0, n);
+            }
+            fos.flush();
+            return Uri.fromFile(gifFile).toString();
+        } catch (Exception ignored) {
+            if (gifFile.exists()) {
+                gifFile.delete();
+            }
+            return "";
+        }
+    }
+
     @PluginMethod
     public void scanDeviceMedia(PluginCall call) {
-        int limit = call.getInt("limit", 500);
-        ContentResolver resolver = getContext().getContentResolver();
-        JSArray items = new JSArray();
-
-        // 1. 扫描系统视频
-        String[] videoProjection = new String[] {
-            MediaStore.Video.Media._ID,
-            MediaStore.Video.Media.DISPLAY_NAME,
-            MediaStore.Video.Media.SIZE,
-            MediaStore.Video.Media.WIDTH,
-            MediaStore.Video.Media.HEIGHT,
-            MediaStore.Video.Media.DURATION,
-            MediaStore.Video.Media.DATE_TAKEN,
-            MediaStore.Video.Media.DATE_ADDED,
-            MediaStore.Video.Media.BUCKET_DISPLAY_NAME
-        };
-
-        try (Cursor cursor = resolver.query(
-            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-            videoProjection,
-            null,
-            null,
-            MediaStore.Video.Media.DATE_ADDED + " DESC"
-        )) {
-            if (cursor != null) {
-                int idCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID);
-                int nameCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME);
-                int sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE);
-                int widthCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.WIDTH);
-                int heightCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.HEIGHT);
-                int durationCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION);
-                int takenCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_TAKEN);
-                int addedCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_ADDED);
-                int bucketCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.BUCKET_DISPLAY_NAME);
-
-                int count = 0;
-                int maxVideos = Math.max(100, limit / 2);
-                while (cursor.moveToNext() && count < maxVideos) {
-                    long id = cursor.getLong(idCol);
-                    Uri uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id);
-                    String displayName = cursor.getString(nameCol);
-                    if (displayName == null || displayName.isEmpty()) {
-                        displayName = "VID_" + id + ".mp4";
-                    }
-                    long sizeBytes = cursor.getLong(sizeCol);
-                    long durationMs = cursor.getLong(durationCol);
-                    long takenMs = cursor.getLong(takenCol);
-                    if (takenMs <= 0) {
-                        takenMs = cursor.getLong(addedCol) * 1000L;
-                    }
-                    int width = cursor.getInt(widthCol);
-                    int height = cursor.getInt(heightCol);
-                    String bucket = cursor.getString(bucketCol);
-
-                    double durationSec = Math.max(0.1, Math.round(durationMs / 100.0) / 10.0);
-
-                    JSObject obj = new JSObject();
-                    obj.put("id", "vid-" + id);
-                    obj.put("uri", uri.toString());
-                    obj.put("previewUrl", uri.toString());
-                    obj.put("title", stripExtension(displayName));
-                    obj.put("fileName", displayName);
-                    obj.put("mediaType", "video");
-                    obj.put("takenAtMs", takenMs);
-                    obj.put("album", (bucket != null && !bucket.isEmpty()) ? bucket : "相机视频");
-                    obj.put("sizeBytes", sizeBytes);
-                    obj.put("width", width > 0 ? width : 1080);
-                    obj.put("height", height > 0 ? height : 1920);
-                    obj.put("durationSec", durationSec);
-                    obj.put("fps", 30);
-                    items.put(obj);
-                    count++;
-                }
+        final int limit = call.getInt("limit", 360);
+        new Thread(() -> {
+            ContentResolver resolver = getContext().getContentResolver();
+            File thumbDir = new File(getContext().getCacheDir(), "yh_thumbs");
+            if (!thumbDir.exists()) {
+                thumbDir.mkdirs();
             }
-        } catch (Exception ignored) {
-            // Skip unreadable video store rows gracefully
-        }
 
-        // 2. 扫描系统图片与截屏
-        String[] imageProjection = new String[] {
-            MediaStore.Images.Media._ID,
-            MediaStore.Images.Media.DISPLAY_NAME,
-            MediaStore.Images.Media.SIZE,
-            MediaStore.Images.Media.WIDTH,
-            MediaStore.Images.Media.HEIGHT,
-            MediaStore.Images.Media.DATE_TAKEN,
-            MediaStore.Images.Media.DATE_ADDED,
-            MediaStore.Images.Media.BUCKET_DISPLAY_NAME
-        };
+            JSArray items = new JSArray();
 
-        try (Cursor cursor = resolver.query(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            imageProjection,
-            null,
-            null,
-            MediaStore.Images.Media.DATE_ADDED + " DESC"
-        )) {
-            if (cursor != null) {
-                int idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID);
-                int nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME);
-                int sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE);
-                int widthCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.WIDTH);
-                int heightCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.HEIGHT);
-                int takenCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_TAKEN);
-                int addedCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED);
-                int bucketCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME);
+            // 1. 扫描系统视频并生成视频首帧 JPEG 缩略图
+            String[] videoProjection = new String[] {
+                MediaStore.Video.Media._ID,
+                MediaStore.Video.Media.DISPLAY_NAME,
+                MediaStore.Video.Media.SIZE,
+                MediaStore.Video.Media.WIDTH,
+                MediaStore.Video.Media.HEIGHT,
+                MediaStore.Video.Media.DURATION,
+                MediaStore.Video.Media.DATE_TAKEN,
+                MediaStore.Video.Media.DATE_ADDED,
+                MediaStore.Video.Media.BUCKET_DISPLAY_NAME
+            };
 
-                int count = 0;
-                while (cursor.moveToNext() && count < limit) {
-                    long id = cursor.getLong(idCol);
-                    Uri uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id);
-                    String displayName = cursor.getString(nameCol);
-                    if (displayName == null || displayName.isEmpty()) {
-                        displayName = "IMG_" + id + ".jpg";
+            try (Cursor cursor = resolver.query(
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                videoProjection,
+                null,
+                null,
+                MediaStore.Video.Media.DATE_ADDED + " DESC"
+            )) {
+                if (cursor != null) {
+                    int idCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID);
+                    int nameCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME);
+                    int sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE);
+                    int widthCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.WIDTH);
+                    int heightCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.HEIGHT);
+                    int durationCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION);
+                    int takenCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_TAKEN);
+                    int addedCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_ADDED);
+                    int bucketCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.BUCKET_DISPLAY_NAME);
+
+                    int count = 0;
+                    int maxVideos = Math.max(80, limit / 3);
+                    while (cursor.moveToNext() && count < maxVideos) {
+                        long id = cursor.getLong(idCol);
+                        Uri uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id);
+                        String displayName = cursor.getString(nameCol);
+                        if (displayName == null || displayName.isEmpty()) {
+                            displayName = "VID_" + id + ".mp4";
+                        }
+                        long sizeBytes = cursor.getLong(sizeCol);
+                        long durationMs = cursor.getLong(durationCol);
+                        long takenMs = cursor.getLong(takenCol);
+                        if (takenMs <= 0) {
+                            takenMs = cursor.getLong(addedCol) * 1000L;
+                        }
+                        int width = cursor.getInt(widthCol);
+                        int height = cursor.getInt(heightCol);
+                        String bucket = cursor.getString(bucketCol);
+                        double durationSec = Math.max(0.1, Math.round(durationMs / 100.0) / 10.0);
+
+                        String thumbUri = ensureCachedThumbnail(resolver, thumbDir, uri, id, true);
+
+                        JSObject obj = new JSObject();
+                        obj.put("id", "vid-" + id);
+                        obj.put("uri", uri.toString());
+                        obj.put("previewUrl", uri.toString());
+                        obj.put("thumbUrl", thumbUri);
+                        obj.put("title", stripExtension(displayName));
+                        obj.put("fileName", displayName);
+                        obj.put("mediaType", "video");
+                        obj.put("takenAtMs", takenMs);
+                        obj.put("album", (bucket != null && !bucket.isEmpty()) ? bucket : "相机视频");
+                        obj.put("sizeBytes", sizeBytes);
+                        obj.put("width", width > 0 ? width : 1080);
+                        obj.put("height", height > 0 ? height : 1920);
+                        obj.put("durationSec", durationSec);
+                        obj.put("fps", 30);
+                        items.put(obj);
+                        count++;
                     }
-                    String bucket = cursor.getString(bucketCol);
-                    String album = (bucket != null && !bucket.isEmpty()) ? bucket : "手机相册";
-                    String lowerAlbum = album.toLowerCase();
-                    String lowerName = displayName.toLowerCase();
-                    boolean isScreenshot = lowerAlbum.contains("screenshot")
-                        || lowerName.contains("screenshot")
-                        || album.contains("截屏")
-                        || album.contains("截图");
-
-                    long takenMs = cursor.getLong(takenCol);
-                    if (takenMs <= 0) {
-                        takenMs = cursor.getLong(addedCol) * 1000L;
-                    }
-                    int width = cursor.getInt(widthCol);
-                    int height = cursor.getInt(heightCol);
-
-                    JSObject obj = new JSObject();
-                    obj.put("id", "img-" + id);
-                    obj.put("uri", uri.toString());
-                    obj.put("previewUrl", uri.toString());
-                    obj.put("title", stripExtension(displayName));
-                    obj.put("fileName", displayName);
-                    obj.put("mediaType", isScreenshot ? "screenshot" : "photo");
-                    obj.put("takenAtMs", takenMs);
-                    obj.put("album", album);
-                    obj.put("sizeBytes", cursor.getLong(sizeCol));
-                    obj.put("width", width > 0 ? width : 1080);
-                    obj.put("height", height > 0 ? height : 1440);
-                    items.put(obj);
-                    count++;
                 }
+            } catch (Exception ignored) {
+                // Skip unreadable video store rows gracefully
             }
-        } catch (Exception ignored) {
-            // Skip unreadable image store rows gracefully
-        }
 
-        call.resolve(new JSObject().put("items", items));
+            // 2. 扫描系统图片与截屏并生成本地 JPEG 预览图
+            String[] imageProjection = new String[] {
+                MediaStore.Images.Media._ID,
+                MediaStore.Images.Media.DISPLAY_NAME,
+                MediaStore.Images.Media.SIZE,
+                MediaStore.Images.Media.WIDTH,
+                MediaStore.Images.Media.HEIGHT,
+                MediaStore.Images.Media.DATE_TAKEN,
+                MediaStore.Images.Media.DATE_ADDED,
+                MediaStore.Images.Media.BUCKET_DISPLAY_NAME
+            };
+
+            try (Cursor cursor = resolver.query(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                imageProjection,
+                null,
+                null,
+                MediaStore.Images.Media.DATE_ADDED + " DESC"
+            )) {
+                if (cursor != null) {
+                    int idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID);
+                    int nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME);
+                    int sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE);
+                    int widthCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.WIDTH);
+                    int heightCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.HEIGHT);
+                    int takenCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_TAKEN);
+                    int addedCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED);
+                    int bucketCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME);
+
+                    int count = 0;
+                    while (cursor.moveToNext() && count < limit) {
+                        long id = cursor.getLong(idCol);
+                        Uri uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id);
+                        String displayName = cursor.getString(nameCol);
+                        if (displayName == null || displayName.isEmpty()) {
+                            displayName = "IMG_" + id + ".jpg";
+                        }
+                        String bucket = cursor.getString(bucketCol);
+                        String album = (bucket != null && !bucket.isEmpty()) ? bucket : "手机相册";
+                        String lowerAlbum = album.toLowerCase();
+                        String lowerName = displayName.toLowerCase();
+                        boolean isScreenshot = lowerAlbum.contains("screenshot")
+                            || lowerName.contains("screenshot")
+                            || album.contains("截屏")
+                            || album.contains("截图");
+
+                        long takenMs = cursor.getLong(takenCol);
+                        if (takenMs <= 0) {
+                            takenMs = cursor.getLong(addedCol) * 1000L;
+                        }
+                        int width = cursor.getInt(widthCol);
+                        int height = cursor.getInt(heightCol);
+
+                        long sizeBytes = cursor.getLong(sizeCol);
+                        String thumbUri = ensureCachedThumbnail(resolver, thumbDir, uri, id, false);
+                        String animatedGifUri = lowerName.endsWith(".gif")
+                            ? ensureCachedAnimatedGif(resolver, thumbDir, uri, id, sizeBytes)
+                            : "";
+                        String previewUri = !animatedGifUri.isEmpty()
+                            ? animatedGifUri
+                            : (!thumbUri.isEmpty() ? thumbUri : uri.toString());
+
+                        JSObject obj = new JSObject();
+                        obj.put("id", "img-" + id);
+                        obj.put("uri", uri.toString());
+                        obj.put("previewUrl", previewUri);
+                        obj.put("thumbUrl", thumbUri);
+                        obj.put("title", stripExtension(displayName));
+                        obj.put("fileName", displayName);
+                        obj.put("mediaType", isScreenshot ? "screenshot" : "photo");
+                        obj.put("takenAtMs", takenMs);
+                        obj.put("album", album);
+                        obj.put("sizeBytes", sizeBytes);
+                        obj.put("width", width > 0 ? width : 1080);
+                        obj.put("height", height > 0 ? height : 1440);
+                        items.put(obj);
+                        count++;
+                    }
+                }
+            } catch (Exception ignored) {
+                // Skip unreadable image store rows gracefully
+            }
+
+            call.resolve(new JSObject().put("items", items));
+        }).start();
     }
 
     /**
@@ -347,9 +486,6 @@ public class EternalAlbumPlugin extends Plugin {
 
     /**
      * 原生图片压缩并写回系统相册
-     * - high（低压缩，约 -70%）：保持原始分辨率
-     * - balanced（中压缩，约 -80%）：保持原始分辨率
-     * - low（高压缩，约 -90%）：降低分辨率以最大化节省空间
      */
     @PluginMethod
     public void compressImageToGallery(PluginCall call) {
@@ -430,6 +566,52 @@ public class EternalAlbumPlugin extends Plugin {
         result.put("newHeight", outputBitmap.getHeight());
         result.put("preset", preset);
         call.resolve(result);
+    }
+
+    /**
+     * 极轻微气泡感触感反馈（用于上滑删除），优先使用 Android 原生 PRIMITIVE_LOW_TICK / EFFECT_TICK
+     */
+    @PluginMethod
+    public void triggerLightHaptic(PluginCall call) {
+        try {
+            Vibrator vibrator = null;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                VibratorManager vm = (VibratorManager) getContext().getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+                if (vm != null) {
+                    vibrator = vm.getDefaultVibrator();
+                }
+            } else {
+                vibrator = (Vibrator) getContext().getSystemService(Context.VIBRATOR_SERVICE);
+            }
+
+            if (vibrator != null && vibrator.hasVibrator()) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                    && vibrator.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_LOW_TICK)) {
+                    VibrationEffect effect = VibrationEffect.startComposition()
+                        .addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.42f)
+                        .compose();
+                    vibrator.vibrate(effect);
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                    && vibrator.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_TICK)) {
+                    VibrationEffect effect = VibrationEffect.startComposition()
+                        .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.32f)
+                        .compose();
+                    vibrator.vibrate(effect);
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK));
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    vibrator.vibrate(VibrationEffect.createOneShot(6, 48));
+                } else {
+                    vibrator.vibrate(6);
+                }
+            } else if (getActivity() != null && getActivity().getWindow() != null) {
+                View decorView = getActivity().getWindow().getDecorView();
+                decorView.post(() -> decorView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK));
+            }
+        } catch (Exception ignored) {
+            // Ignore devices without vibrator hardware
+        }
+        call.resolve();
     }
 
     private String stripExtension(String fileName) {

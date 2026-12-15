@@ -18,6 +18,7 @@ import { PhotoMedia } from './PhotoMedia';
 interface TrashBinViewProps {
   trashedPhotos: PhotoItem[];
   stats: CleanupStats;
+  isNativeAndroid?: boolean;
   onBack?: () => void;
   onRestore: (photoIds: string[]) => void;
   onEmptyTrash: () => void;
@@ -28,6 +29,7 @@ interface TrashBinViewProps {
 export function TrashBinView({
   trashedPhotos,
   stats,
+  isNativeAndroid = false,
   onBack,
   onRestore,
   onEmptyTrash,
@@ -189,7 +191,7 @@ export function TrashBinView({
                 : '当前没有待清理的项目。你可以在「整理」中上滑删除，或在「智能清理」中批量勾选。'}
             </p>
           </div>
-          {stats.permanentlyDeletedCount > 0 && (
+          {stats.permanentlyDeletedCount > 0 && !isNativeAndroid && (
             <button
               type="button"
               onClick={onResetDemo}

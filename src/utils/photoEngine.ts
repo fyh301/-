@@ -9,6 +9,7 @@ import type {
   MediaType,
   MonthSummary,
   OrganizeFilterState,
+  OrganizeStartPosition,
   PhotoItem,
   PhotoLibraryState,
   PhotoStatus,
@@ -303,6 +304,78 @@ export function getDeckPhotos(photos: PhotoItem[], filter: DeckFilter): PhotoIte
   }
 
   return filtered;
+}
+
+export function getDeckScopeKey(filter: DeckFilter): string {
+  const valuePart = filter.value ? `:${filter.value}` : '';
+  return `${filter.mode}${valuePart}`;
+}
+
+/**
+ * Returns the full browsable sequence for SwipeDeckView & pull-down full grid:
+ * keeps unreviewed, kept, AND trashed photos in sequence (only excludes permanently deleted),
+ * so users can swipe left to keep, swipe up to trash, swipe right to go back, and inspect all statuses.
+ */
+export function getFolderSwipePhotos(
+  photos: PhotoItem[],
+  filter: DeckFilter,
+): PhotoItem[] {
+  const nonDeleted = photos.filter((p) => p.status !== 'deleted');
+  const org = filter.organizeFilter;
+  const typeSet = org && org.mediaTypes.length > 0 ? new Set(org.mediaTypes) : null;
+
+  const base = org
+    ? nonDeleted.filter((p) => {
+        if (typeSet && !typeSet.has(p.mediaType)) return false;
+        if (org.excludeInAlbum && isPhotoInUserAlbum(p)) return false;
+        if (org.excludeFavorite && p.favorite) return false;
+        return true;
+      })
+    : nonDeleted;
+
+  const scoped = base.filter((p) => {
+    if (filter.mode === 'month' && filter.value) {
+      return p.monthKey === filter.value;
+    }
+    if (filter.mode === 'album' && filter.value) {
+      return p.album === filter.value;
+    }
+    if (filter.mode === 'favorites') {
+      return p.favorite;
+    }
+    if (filter.mode === 'onThisDay') {
+      return Boolean(p.isOnThisDay);
+    }
+    return true;
+  });
+
+  if (filter.mode === 'random') {
+    return [...scoped].sort((a, b) => {
+      const ha = a.id.split('').reduce((acc, ch) => acc * 31 + ch.charCodeAt(0), 7);
+      const hb = b.id.split('').reduce((acc, ch) => acc * 31 + ch.charCodeAt(0), 7);
+      return (ha % 97) - (hb % 97);
+    });
+  }
+
+  return scoped;
+}
+
+/**
+ * Resolves the initial photo index when entering a folder according to the user's
+ * "整理起始位置" preference ("first_unreviewed" vs "last_viewed").
+ */
+export function resolveDeckStartIndex(
+  items: PhotoItem[],
+  startPosition: OrganizeStartPosition,
+  savedPhotoId?: string,
+): number {
+  if (items.length === 0) return 0;
+  if (startPosition === 'last_viewed' && savedPhotoId) {
+    const savedIdx = items.findIndex((p) => p.id === savedPhotoId);
+    if (savedIdx >= 0) return savedIdx;
+  }
+  const firstUnreviewed = items.findIndex((p) => p.status === 'unreviewed');
+  return firstUnreviewed >= 0 ? firstUnreviewed : 0;
 }
 
 export function groupSimilarPhotos(photos: PhotoItem[]): SimilarCluster[] {
@@ -954,6 +1027,37 @@ export function batchMoveToTrash(
       idSet.has(p.id) && (p.status === 'unreviewed' || p.status === 'kept')
         ? { ...p, status: 'trashed' }
         : p,
+    ),
+    history: [...state.history.slice(-29), historyEntry],
+  };
+}
+
+export function batchKeepPhotos(
+  state: PhotoLibraryState,
+  photoIds: string[],
+): PhotoLibraryState {
+  const idSet = new Set(photoIds);
+  const targets = state.photos.filter(
+    (p) => idSet.has(p.id) && p.status !== 'deleted' && p.status !== 'kept',
+  );
+  if (targets.length === 0) return state;
+
+  const historyEntry: HistoryEntry = {
+    id: `hist-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    type: 'batch',
+    actionLabel: `已批量保留（${targets.length} 项）`,
+    previousSnapshots: targets.map((p) => ({
+      photoId: p.id,
+      status: p.status,
+      favorite: p.favorite,
+      album: p.album,
+    })),
+  };
+
+  return {
+    ...state,
+    photos: state.photos.map((p) =>
+      idSet.has(p.id) && p.status !== 'deleted' ? { ...p, status: 'kept' } : p,
     ),
     history: [...state.history.slice(-29), historyEntry],
   };

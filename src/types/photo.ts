@@ -54,6 +54,7 @@ export interface PhotoItem {
   fileName: string;
   mediaType: MediaType;
   src?: string;
+  thumbSrc?: string;
   videoUrl?: string;
   screenshotKind?: ScreenshotKind;
   visual?: PhotoVisualTreatment;
@@ -100,9 +101,19 @@ export interface HistoryEntry {
   }>;
 }
 
+export type LivePhotoAutoplayMode = 'off' | 'full' | 'brief';
+
+export type OrganizeStartPosition = 'first_unreviewed' | 'last_viewed';
+
+export type GridFileSizeMode = 'off' | 'compress' | 'all';
+
 export interface AppPreferences {
   theme: ThemeMode;
   defaultCompressionPreset: CompressionPreset;
+  livePhotoAutoplay: LivePhotoAutoplayMode;
+  organizeStartPosition: OrganizeStartPosition;
+  gridShowFileSize: GridFileSizeMode;
+  swipeDeleteHaptics: boolean;
 }
 
 export interface PhotoLibraryState {

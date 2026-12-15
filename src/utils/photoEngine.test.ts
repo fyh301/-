@@ -4,6 +4,7 @@ import { SEED_PHOTOS } from '../data/seedPhotos.ts';
 import {
   applyCompressionResults,
   applySwipeDecision,
+  batchKeepPhotos,
   batchMoveToTrash,
   computeCleanupStats,
   computeSmartHealthReport,
@@ -17,6 +18,8 @@ import {
   formatDuration,
   formatProgressPercent,
   getCompressionSizeColorClass,
+  getDeckScopeKey,
+  getFolderSwipePhotos,
   getOnThisDayPhotos,
   getShortClipVideos,
   groupBySizeTier,
@@ -26,6 +29,7 @@ import {
   movePhotoToAlbum,
   pickSmartBestPhotoIds,
   resetAllReviews,
+  resolveDeckStartIndex,
   restoreFromTrash,
   toggleOrganizeMediaType,
   undoLastAction,
@@ -313,4 +317,33 @@ test('getShortClipVideos (<=2s), pickSmartBestPhotoIds, and computeSmartHealthRe
   const reportAfter = computeSmartHealthReport(cleanedState.photos);
   assert.ok(reportAfter.pendingCount < reportBefore.pendingCount);
   assert.ok(reportAfter.healthScore >= reportBefore.healthScore);
+});
+
+test('getFolderSwipePhotos retains kept & trashed items in sequence, resolves start position, and batchKeepPhotos restores cleanly', () => {
+  let state = resetAllReviews(SEED_PHOTOS);
+  const filter = { mode: 'month' as const, value: '2026-12' };
+  assert.equal(getDeckScopeKey(filter), 'month:2026-12');
+
+  const initialItems = getFolderSwipePhotos(state.photos, filter);
+  assert.ok(initialItems.length >= 4);
+
+  // Keep item 0, trash item 1 -> both stay in sequence for swipe-right review & filmstrip badges
+  state = applySwipeDecision(state, initialItems[0].id, 'keep');
+  state = applySwipeDecision(state, initialItems[1].id, 'trash');
+
+  const afterSwipe = getFolderSwipePhotos(state.photos, filter);
+  assert.equal(afterSwipe.length, initialItems.length);
+  assert.equal(afterSwipe[0].status, 'kept');
+  assert.equal(afterSwipe[1].status, 'trashed');
+  assert.equal(afterSwipe[2].status, 'unreviewed');
+
+  // Start position: first_unreviewed jumps to index 2; last_viewed jumps to saved item
+  assert.equal(resolveDeckStartIndex(afterSwipe, 'first_unreviewed', afterSwipe[0].id), 2);
+  assert.equal(resolveDeckStartIndex(afterSwipe, 'last_viewed', afterSwipe[1].id), 1);
+
+  // Batch keep restores trashed item back to kept and supports undo
+  state = batchKeepPhotos(state, [initialItems[1].id]);
+  assert.equal(state.photos.find((p) => p.id === initialItems[1].id)?.status, 'kept');
+  state = undoLastAction(state);
+  assert.equal(state.photos.find((p) => p.id === initialItems[1].id)?.status, 'trashed');
 });

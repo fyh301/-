@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowUpDown,
   Check,
   CheckCircle2,
-  Eye,
+  ChevronLeft,
+  ChevronRight,
   Film,
   Loader2,
+  ShieldCheck,
   Sparkles,
   Trash2,
-  Video,
   X,
 } from 'lucide-react';
 import type {
@@ -19,26 +21,33 @@ import type {
 import {
   formatBytes,
   formatClipDuration,
-  formatShortDate,
   pickSmartBestPhotoIds,
   SHORT_CLIP_MAX_SECONDS,
 } from '../utils/photoEngine';
 import { PhotoMedia } from './PhotoMedia';
 
 interface SmartCleanViewProps {
-  category: SmartCategory;
-  onSelectCategory: (next: SmartCategory) => void;
+  detailCategory: SmartCategory | null;
+  onOpenCategory: (next: SmartCategory) => void;
+  onBackToHub: () => void;
   healthReport: SmartHealthReport;
   similarClusters: SimilarCluster[];
   shortClipVideos: PhotoItem[];
   blurryPhotos: PhotoItem[];
   screenshotPhotos: PhotoItem[];
   largePhotos: PhotoItem[];
-  trashedCount: number;
+  showGridFileSize?: boolean;
   onBatchTrash: (photoIds: string[]) => void;
   onInspect: (photo: PhotoItem) => void;
-  onOpenTrash: () => void;
 }
+
+const CATEGORY_TITLES: Record<SmartCategory, string> = {
+  similar: '相似照片',
+  shortClip: '极短片段',
+  blurry: '模糊照片',
+  screenshot: '屏幕截图',
+  large: '超大文件',
+};
 
 /** Circular Blue Segmented Health Gauge matching Screenshot 1 */
 function HealthScoreDial({
@@ -54,8 +63,6 @@ function HealthScoreDial({
   const circumference = 2 * Math.PI * radius;
   const clamped = Math.max(0, Math.min(100, score));
   const dashOffset = circumference * (1 - clamped / 100);
-
-  // 28 subtle inner dial ticks
   const ticks = Array.from({ length: 28 }, (_, i) => i * (360 / 28));
 
   return (
@@ -72,8 +79,6 @@ function HealthScoreDial({
             <stop offset="100%" stopColor="#2563EB" />
           </linearGradient>
         </defs>
-
-        {/* Outer soft glow ring */}
         <circle
           cx="50"
           cy="50"
@@ -83,8 +88,6 @@ function HealthScoreDial({
           strokeWidth="7.5"
           className="text-[#E2ECF7] dark:text-white/10"
         />
-
-        {/* Progress arc */}
         <circle
           cx="50"
           cy="50"
@@ -97,8 +100,6 @@ function HealthScoreDial({
           strokeDashoffset={analyzing ? circumference * 0.65 : dashOffset}
           className={`transition-all duration-500 ${analyzing ? 'animate-spin origin-center' : ''}`}
         />
-
-        {/* Inner subtle tick marks */}
         {ticks.map((deg) => (
           <line
             key={deg}
@@ -115,253 +116,469 @@ function HealthScoreDial({
         ))}
       </svg>
 
-      {/* Center Score + Grade */}
       <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
         <span
           data-testid="smart-health-score"
-          className="text-2xl sm:text-[26px] font-bold font-mono-num leading-none text-[#101828] dark:text-white"
+          className="text-2xl sm:text-[28px] font-bold font-mono-num leading-none text-[#101828] dark:text-white"
         >
-          {analyzing ? '…' : score}
+          {score}
         </span>
         <span className="text-[11px] font-semibold text-[#526071] dark:text-[#9AA6B2] mt-1">
-          {analyzing ? '分析中' : grade}
+          {grade}
         </span>
       </div>
     </div>
   );
 }
 
-/** Colorful Interwoven Rainbow Ring AI Icon matching Screenshot 2's red arrow */
-function RainbowAIIcon({ className }: { className?: string }) {
+/** Rainbow Interlocking Ring Icon matching Reference Screenshots 2 & 3 */
+function RainbowAIIcon() {
   return (
-    <svg viewBox="0 0 36 36" fill="none" className={className} aria-hidden="true">
+    <svg viewBox="0 0 36 36" className="w-7 h-7" aria-hidden="true">
       <defs>
-        <linearGradient id="aiRing1" x1="4" y1="4" x2="32" y2="32" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#3B82F6" />
-          <stop offset="50%" stopColor="#A855F7" />
+        <linearGradient id="rainbowAiGrad1" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stopColor="#FF5E7E" />
+          <stop offset="50%" stopColor="#F59E0B" />
+          <stop offset="100%" stopColor="#A855F7" />
+        </linearGradient>
+        <linearGradient id="rainbowAiGrad2" x1="100%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stopColor="#38BDF8" />
+          <stop offset="50%" stopColor="#818CF8" />
           <stop offset="100%" stopColor="#EC4899" />
         </linearGradient>
-        <linearGradient id="aiRing2" x1="32" y1="6" x2="6" y2="30" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#F59E0B" />
-          <stop offset="50%" stopColor="#EF4444" />
-          <stop offset="100%" stopColor="#8B5CF6" />
-        </linearGradient>
-        <linearGradient id="aiRing3" x1="6" y1="28" x2="30" y2="8" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#10B981" />
-          <stop offset="50%" stopColor="#06B6D4" />
-          <stop offset="100%" stopColor="#3B82F6" />
-        </linearGradient>
       </defs>
-      <ellipse
-        cx="18"
-        cy="18"
-        rx="11.5"
-        ry="6.8"
-        stroke="url(#aiRing1)"
-        strokeWidth="2.5"
-        transform="rotate(0 18 18)"
-      />
-      <ellipse
-        cx="18"
-        cy="18"
-        rx="11.5"
-        ry="6.8"
-        stroke="url(#aiRing2)"
-        strokeWidth="2.5"
-        transform="rotate(60 18 18)"
-      />
-      <ellipse
-        cx="18"
-        cy="18"
-        rx="11.5"
-        ry="6.8"
-        stroke="url(#aiRing3)"
-        strokeWidth="2.5"
-        transform="rotate(120 18 18)"
-      />
+      <g fill="none" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+        <rect
+          x="9"
+          y="9"
+          width="18"
+          height="18"
+          rx="6"
+          stroke="url(#rainbowAiGrad1)"
+          transform="rotate(0 18 18)"
+        />
+        <rect
+          x="9"
+          y="9"
+          width="18"
+          height="18"
+          rx="6"
+          stroke="url(#rainbowAiGrad2)"
+          transform="rotate(30 18 18)"
+        />
+        <rect
+          x="9"
+          y="9"
+          width="18"
+          height="18"
+          rx="6"
+          stroke="url(#rainbowAiGrad1)"
+          opacity="0.8"
+          transform="rotate(60 18 18)"
+        />
+      </g>
     </svg>
   );
 }
 
+function splitBytesDisplay(bytes: number): { value: string; unit: string } {
+  const formatted = formatBytes(bytes);
+  const parts = formatted.split(' ');
+  return { value: parts[0] ?? '0', unit: parts[1] ?? 'B' };
+}
+
 export function SmartCleanView({
-  category,
-  onSelectCategory,
+  detailCategory,
+  onOpenCategory,
+  onBackToHub,
   healthReport,
   similarClusters,
   shortClipVideos,
   blurryPhotos,
   screenshotPhotos,
   largePhotos,
-  trashedCount,
+  showGridFileSize = false,
   onBatchTrash,
   onInspect,
-  onOpenTrash,
 }: SmartCleanViewProps) {
-  // Smart best photo mapping (updated when user taps the floating rainbow AI button)
-  const [aiBestOverrides, setAiBestOverrides] = useState<Record<string, string>>(
-    {},
-  );
-  const [isReanalyzing, setIsReanalyzing] = useState(false);
-  const [isDetectingBest, setIsDetectingBest] = useState(false);
-  const [bestResultDialogOpen, setBestResultDialogOpen] = useState(false);
-  const [lastDetectedStats, setLastDetectedStats] = useState<{
-    groupCount: number;
-    discardCount: number;
-  } | null>(null);
-
-  const timersRef = useRef<number[]>([]);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [dismissedIds, setDismissedIds] = useState<Set<string>>(new Set());
+  const [smartIdentified, setSmartIdentified] = useState(false);
+  const [showBestModal, setShowBestModal] = useState(false);
+  const [sortDesc, setSortDesc] = useState(true);
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const analyzeTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
-      for (const t of timersRef.current) window.clearTimeout(t);
+      if (analyzeTimerRef.current) window.clearTimeout(analyzeTimerRef.current);
     };
   }, []);
 
-  const getClusterBestId = (cluster: SimilarCluster): string => {
-    const override = aiBestOverrides[cluster.groupId];
-    if (override && cluster.photos.some((p) => p.id === override)) {
-      return override;
-    }
-    return cluster.bestPhotoId;
-  };
-
-  // Default non-best selection helper for Similar Photos
-  const defaultSimilarSelection = useMemo(() => {
-    const ids = new Set<string>();
-    for (const cluster of similarClusters) {
-      const bestId =
-        aiBestOverrides[cluster.groupId] &&
-        cluster.photos.some((p) => p.id === aiBestOverrides[cluster.groupId])
-          ? aiBestOverrides[cluster.groupId]
-          : cluster.bestPhotoId;
-      for (const p of cluster.photos) {
-        if (p.id !== bestId) {
-          ids.add(p.id);
-        }
-      }
-    }
-    return ids;
-  }, [aiBestOverrides, similarClusters]);
-
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(
-    () => defaultSimilarSelection,
-  );
-
-  // Sync default pre-selection when switching tabs or when clusters change
+  // Reset detail-page transient selection state when entering/switching category
   useEffect(() => {
-    if (category === 'similar') {
-      setSelectedIds(defaultSimilarSelection);
-    } else {
-      setSelectedIds(new Set());
-    }
-  }, [category, defaultSimilarSelection]);
+    setSelectedIds(new Set());
+    setSmartIdentified(false);
+    setShowBestModal(false);
+    setSortDesc(true);
+  }, [detailCategory]);
 
-  const categories = useMemo(
-    () => [
-      {
-        id: 'similar' as const,
-        label: '相似照片',
-        countText: `${similarClusters.reduce((s, c) => s + c.photos.length - 1, 0)} 张`,
-        reclaimBytes: similarClusters.reduce((s, c) => s + c.reclaimableBytes, 0),
-      },
-      {
-        id: 'shortClip' as const,
-        label: '极短片段',
-        subTag: `≤${SHORT_CLIP_MAX_SECONDS}秒`,
-        countText: `${shortClipVideos.length} 个`,
-        reclaimBytes: shortClipVideos.reduce((s, p) => s + p.sizeBytes, 0),
-      },
-      {
-        id: 'blurry' as const,
-        label: '模糊废片',
-        countText: `${blurryPhotos.length} 张`,
-        reclaimBytes: blurryPhotos.reduce((s, p) => s + p.sizeBytes, 0),
-      },
-      {
-        id: 'screenshot' as const,
-        label: '截屏清理',
-        countText: `${screenshotPhotos.length} 张`,
-        reclaimBytes: screenshotPhotos.reduce((s, p) => s + p.sizeBytes, 0),
-      },
-      {
-        id: 'large' as const,
-        label: '大体积文件',
-        countText: `${largePhotos.length} 项`,
-        reclaimBytes: largePhotos.reduce((s, p) => s + p.sizeBytes, 0),
-      },
-    ],
-    [blurryPhotos, largePhotos, screenshotPhotos, shortClipVideos, similarClusters],
+  // Filter out items the user explicitly clicked "保留全部 / 跳过" on
+  const visibleSimilarClusters = useMemo(() => {
+    const filtered = similarClusters
+      .map((cluster) => ({
+        ...cluster,
+        photos: cluster.photos.filter((p) => !dismissedIds.has(p.id)),
+      }))
+      .filter((cluster) => cluster.photos.length >= 2);
+    return sortDesc ? filtered : [...filtered].reverse();
+  }, [dismissedIds, similarClusters, sortDesc]);
+
+  const visibleShortClips = useMemo(() => {
+    const list = shortClipVideos.filter((p) => !dismissedIds.has(p.id));
+    return sortDesc ? list : [...list].reverse();
+  }, [dismissedIds, shortClipVideos, sortDesc]);
+
+  const visibleBlurry = useMemo(() => {
+    const list = blurryPhotos.filter((p) => !dismissedIds.has(p.id));
+    return sortDesc ? list : [...list].reverse();
+  }, [blurryPhotos, dismissedIds, sortDesc]);
+
+  const visibleScreenshots = useMemo(() => {
+    const list = screenshotPhotos.filter((p) => !dismissedIds.has(p.id));
+    return sortDesc ? list : [...list].reverse();
+  }, [dismissedIds, screenshotPhotos, sortDesc]);
+
+  const visibleLarge = useMemo(() => {
+    const list = largePhotos.filter((p) => !dismissedIds.has(p.id));
+    return sortDesc ? list : [...list].reverse();
+  }, [dismissedIds, largePhotos, sortDesc]);
+
+  const similarTotalCount = useMemo(
+    () => visibleSimilarClusters.reduce((s, c) => s + c.photos.length, 0),
+    [visibleSimilarClusters],
   );
-
-  const visiblePhotos = useMemo<PhotoItem[]>(() => {
-    if (category === 'similar') return similarClusters.flatMap((c) => c.photos);
-    if (category === 'shortClip') return shortClipVideos;
-    if (category === 'blurry') return blurryPhotos;
-    if (category === 'screenshot') return screenshotPhotos;
-    return largePhotos;
-  }, [
-    blurryPhotos,
-    category,
-    largePhotos,
-    screenshotPhotos,
-    shortClipVideos,
-    similarClusters,
-  ]);
-
-  const photoMap = useMemo(
-    () => new Map(visiblePhotos.map((p) => [p.id, p])),
-    [visiblePhotos],
-  );
-
-  const activeSelectedIds = useMemo(
-    () => Array.from(selectedIds).filter((id) => photoMap.has(id)),
-    [photoMap, selectedIds],
-  );
-
-  const selectedBytes = useMemo(
+  const similarReclaimableBytes = useMemo(
     () =>
-      activeSelectedIds.reduce(
-        (sum, id) => sum + (photoMap.get(id)?.sizeBytes ?? 0),
+      visibleSimilarClusters.reduce(
+        (s, c) =>
+          s +
+          c.photos
+            .filter((p) => p.id !== c.bestPhotoId)
+            .reduce((acc, p) => acc + p.sizeBytes, 0),
         0,
       ),
-    [activeSelectedIds, photoMap],
+    [visibleSimilarClusters],
   );
 
-  // Split formatted reclaimable bytes into value + unit for Screenshot 1 typography
-  const reclaimParts = useMemo(() => {
-    const formatted = formatBytes(healthReport.reclaimableBytes);
-    const [val, unit] = formatted.split(' ');
-    return { value: val ?? '0', unit: unit ?? 'B' };
-  }, [healthReport.reclaimableBytes]);
+  const shortClipBytes = useMemo(
+    () => visibleShortClips.reduce((s, p) => s + p.sizeBytes, 0),
+    [visibleShortClips],
+  );
+  const blurryBytes = useMemo(
+    () => visibleBlurry.reduce((s, p) => s + p.sizeBytes, 0),
+    [visibleBlurry],
+  );
+  const screenshotBytes = useMemo(
+    () => visibleScreenshots.reduce((s, p) => s + p.sizeBytes, 0),
+    [visibleScreenshots],
+  );
+  const largeBytes = useMemo(
+    () => visibleLarge.reduce((s, p) => s + p.sizeBytes, 0),
+    [visibleLarge],
+  );
 
   const handleReanalyze = () => {
-    if (isReanalyzing) return;
-    setIsReanalyzing(true);
-    const t = window.setTimeout(() => {
-      setIsReanalyzing(false);
-    }, 520);
-    timersRef.current.push(t);
+    if (isAnalyzing) return;
+    setIsAnalyzing(true);
+    setDismissedIds(new Set());
+    analyzeTimerRef.current = window.setTimeout(() => {
+      setIsAnalyzing(false);
+    }, 650);
   };
 
-  /** Floating Rainbow AI Button Action (Screenshot 2) */
-  const handleRunSmartBestDetection = () => {
-    if (isDetectingBest || similarClusters.length === 0) return;
-    setIsDetectingBest(true);
-    const t = window.setTimeout(() => {
-      const { bestByGroup, discardIds } = pickSmartBestPhotoIds(similarClusters);
-      setAiBestOverrides(bestByGroup);
-      setSelectedIds(new Set(discardIds));
-      setLastDetectedStats({
-        groupCount: similarClusters.length,
-        discardCount: discardIds.size,
-      });
-      setIsDetectingBest(false);
-      setBestResultDialogOpen(true);
-    }, 280);
-    timersRef.current.push(t);
-  };
+  // ==================== VIEW 1: 智能清理一级首页 (Hub) ====================
+  if (!detailCategory) {
+    const reclaimableDisplay = splitBytesDisplay(healthReport.reclaimableBytes);
 
-  const toggleId = (id: string) => {
+    const flatSuggestions: Array<{
+      id: Exclude<SmartCategory, 'similar'>;
+      title: string;
+      subtitle: string;
+      bytes: number;
+      items: PhotoItem[];
+    }> = [
+      {
+        id: 'shortClip',
+        title: '极短片段',
+        subtitle: `${visibleShortClips.length} 个 · ≤${SHORT_CLIP_MAX_SECONDS}秒`,
+        bytes: shortClipBytes,
+        items: visibleShortClips,
+      },
+      {
+        id: 'blurry',
+        title: '模糊照片',
+        subtitle: `${visibleBlurry.length} 张 · 失焦或手抖`,
+        bytes: blurryBytes,
+        items: visibleBlurry,
+      },
+      {
+        id: 'screenshot',
+        title: '屏幕截图',
+        subtitle: `${visibleScreenshots.length} 张 · 临时截图与账单`,
+        bytes: screenshotBytes,
+        items: visibleScreenshots,
+      },
+      {
+        id: 'large',
+        title: '超大文件',
+        subtitle: `${visibleLarge.length} 项 · 占用最多空间`,
+        bytes: largeBytes,
+        items: visibleLarge,
+      },
+    ];
+
+    return (
+      <div className="max-w-3xl mx-auto px-4 md:px-8 pt-3 md:pt-7 pb-28 md:pb-12 space-y-5">
+        {/* Top Row: 智能清理 + 重新分析 */}
+        <div className="flex items-center justify-between gap-3">
+          <h1 className="text-2xl md:text-3xl font-bold text-[#101828] dark:text-[#F0F6FC] tracking-tight">
+            智能清理
+          </h1>
+
+          <button
+            type="button"
+            data-testid="smart-reanalyze-btn"
+            onClick={handleReanalyze}
+            disabled={isAnalyzing}
+            className="frost-card min-h-[40px] px-3.5 py-1.5 rounded-full inline-flex items-center gap-1.5 text-xs md:text-sm font-semibold text-[#101828] dark:text-[#F0F6FC] hover:border-[#14B8A6]/60 transition-all shrink-0 disabled:opacity-75"
+          >
+            {isAnalyzing ? (
+              <Loader2 className="w-4 h-4 text-[#14B8A6] animate-spin" aria-hidden="true" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 text-[#14B8A6]" aria-hidden="true" />
+            )}
+            <span>{isAnalyzing ? '分析中…' : '重新分析'}</span>
+          </button>
+        </div>
+
+        {/* Health Analysis Card */}
+        <section
+          data-testid="smart-health-card"
+          aria-label="相册健康分析"
+          className="frost-card rounded-[28px] p-5 md:p-6 space-y-5"
+        >
+          <div className="flex items-center justify-between gap-4">
+            <div className="min-w-0 space-y-1.5">
+              <p className="text-xs md:text-sm font-medium text-[#526071] dark:text-[#9AA6B2]">
+                可释放
+              </p>
+              <div className="flex items-baseline gap-1.5">
+                <span
+                  data-testid="smart-reclaimable-value"
+                  className="text-4xl sm:text-5xl font-extrabold font-mono-num tracking-tight bg-gradient-to-r from-[#14B8A6] via-[#0EA5E9] to-[#2563EB] bg-clip-text text-transparent leading-none"
+                >
+                  {reclaimableDisplay.value}
+                </span>
+                <span className="text-lg sm:text-xl font-bold text-[#526071] dark:text-[#9AA6B2]">
+                  {reclaimableDisplay.unit}
+                </span>
+              </div>
+              <p className="text-xs md:text-sm text-[#526071] dark:text-[#9AA6B2] pt-0.5">
+                {isAnalyzing ? '正在重新扫描图库与相似分组…' : healthReport.healthSummary}
+              </p>
+            </div>
+
+            <HealthScoreDial
+              score={healthReport.healthScore}
+              grade={healthReport.healthGrade}
+              analyzing={isAnalyzing}
+            />
+          </div>
+
+          <div className="grid grid-cols-3 divide-x divide-[#DCE6F2]/80 dark:divide-white/10 pt-3 border-t border-[#DCE6F2]/70 dark:border-white/10 text-center">
+            <div className="px-2">
+              <p
+                data-testid="smart-analyzed-count"
+                className="text-lg sm:text-xl font-bold font-mono-num text-[#101828] dark:text-white"
+              >
+                {healthReport.analyzedCount.toLocaleString()}
+              </p>
+              <p className="text-[11px] sm:text-xs text-[#667085] dark:text-[#9AA6B2] mt-0.5">
+                已分析
+              </p>
+            </div>
+            <div className="px-2">
+              <p
+                data-testid="smart-pending-count"
+                className="text-lg sm:text-xl font-bold font-mono-num text-[#101828] dark:text-white"
+              >
+                {healthReport.pendingCount.toLocaleString()}
+              </p>
+              <p className="text-[11px] sm:text-xs text-[#667085] dark:text-[#9AA6B2] mt-0.5">
+                待处理
+              </p>
+            </div>
+            <div className="px-2">
+              <p
+                data-testid="smart-ratio-label"
+                className="text-lg sm:text-xl font-bold font-mono-num text-[#101828] dark:text-white"
+              >
+                {healthReport.libraryRatioLabel}
+              </p>
+              <p className="text-[11px] sm:text-xs text-[#667085] dark:text-[#9AA6B2] mt-0.5">
+                占图库
+              </p>
+            </div>
+          </div>
+        </section>
+
+        {/* Section Title: 清理建议 */}
+        <h2 className="text-lg md:text-xl font-bold text-[#101828] dark:text-[#F0F6FC] tracking-tight pt-1">
+          清理建议
+        </h2>
+
+        {/* Suggestion Card 1: 相似照片 (Tilted Stacked Cluster Preview Card matching Screenshot 1) */}
+        <section className="space-y-4">
+          <button
+            type="button"
+            data-testid="smart-cat-similar"
+            onClick={() => onOpenCategory('similar')}
+            className="w-full text-left frost-card rounded-[26px] p-4 sm:p-5 space-y-4 hover:border-[#14B8A6]/50 transition-all active:scale-[0.99]"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-bold text-[#101828] dark:text-white leading-tight">
+                  相似照片
+                </h3>
+                <p className="text-xs text-[#667085] dark:text-[#9AA6B2] font-mono-num mt-1">
+                  {visibleSimilarClusters.length} 组 · {similarTotalCount} 张
+                </p>
+              </div>
+              <span className="px-3 py-1 rounded-full bg-[#E6FAF5] dark:bg-[#14B8A6]/20 text-[#0D9488] dark:text-[#2DD4BF] text-xs font-bold font-mono-num inline-flex items-center gap-0.5 shrink-0">
+                <span>
+                  {visibleSimilarClusters.length > 0
+                    ? formatBytes(similarReclaimableBytes)
+                    : '无需清理'}
+                </span>
+                <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+              </span>
+            </div>
+
+            {visibleSimilarClusters.length > 0 && (
+              <div className="grid grid-cols-3 gap-3 pt-1">
+                {visibleSimilarClusters.slice(0, 3).map((cluster) => {
+                  const frontPhoto = cluster.photos[0];
+                  const backPhoto = cluster.photos[1] ?? frontPhoto;
+                  return (
+                    <div
+                      key={cluster.groupId}
+                      className="relative aspect-[3/4] mx-1"
+                    >
+                      {/* Tilted Back Card */}
+                      <div
+                        aria-hidden="true"
+                        className="absolute inset-0 rounded-2xl overflow-hidden -rotate-6 scale-[0.94] -translate-x-1.5 opacity-80 shadow-xs border border-white/80 dark:border-white/10"
+                      >
+                        <PhotoMedia photo={backPhoto} thumbnail />
+                      </div>
+                      {/* Front Card */}
+                      <div className="relative w-full h-full rounded-2xl overflow-hidden shadow-md border-2 border-white dark:border-[#1E2530]">
+                        <PhotoMedia photo={frontPhoto} thumbnail />
+                        <span className="absolute bottom-1.5 right-1.5 px-2 py-0.5 rounded-full bg-black/70 text-white text-[10px] font-bold font-mono-num">
+                          {cluster.photos.length} 张
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </button>
+
+          {/* Suggestion Cards 2–5: 极短片段, 模糊照片, 屏幕截图, 超大文件 */}
+          {flatSuggestions.map((cat) => (
+            <button
+              key={cat.id}
+              type="button"
+              data-testid={`smart-cat-${cat.id}`}
+              onClick={() => onOpenCategory(cat.id)}
+              className="w-full text-left frost-card rounded-[26px] p-4 sm:p-5 space-y-3.5 hover:border-[#14B8A6]/50 transition-all active:scale-[0.99]"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-lg font-bold text-[#101828] dark:text-white leading-tight">
+                    {cat.title}
+                  </h3>
+                  <p className="text-xs text-[#667085] dark:text-[#9AA6B2] font-mono-num mt-1">
+                    {cat.subtitle}
+                  </p>
+                </div>
+                <span className="px-3 py-1 rounded-full bg-[#E6FAF5] dark:bg-[#14B8A6]/20 text-[#0D9488] dark:text-[#2DD4BF] text-xs font-bold font-mono-num inline-flex items-center gap-0.5 shrink-0">
+                  <span>
+                    {cat.items.length > 0 ? formatBytes(cat.bytes) : '无需清理'}
+                  </span>
+                  <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                </span>
+              </div>
+
+              {cat.items.length > 0 && (
+                <div className="grid grid-cols-3 gap-2.5">
+                  {cat.items.slice(0, 3).map((item) => (
+                    <div
+                      key={item.id}
+                      className="relative aspect-square rounded-2xl overflow-hidden bg-[#E9EFF6] dark:bg-[#1C232D] border border-white/80 dark:border-white/10"
+                    >
+                      <PhotoMedia photo={item} thumbnail />
+                      <div className="absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-black/70 to-transparent pointer-events-none" />
+                      {cat.id === 'shortClip' && (
+                        <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded-full bg-black/65 text-white text-[10px] font-bold font-mono-num inline-flex items-center gap-0.5">
+                          <Film className="w-2.5 h-2.5" aria-hidden="true" />
+                          {formatClipDuration(item.durationSec)}
+                        </span>
+                      )}
+                      {cat.id === 'large' && (
+                        <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded-full bg-black/65 text-white text-[10px] font-bold font-mono-num">
+                          {formatBytes(item.sizeBytes)}
+                        </span>
+                      )}
+                      {cat.id === 'blurry' && (
+                        <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded-full bg-black/65 text-white text-[10px] font-bold font-mono-num">
+                          清晰度 {item.sharpnessScore}
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </button>
+          ))}
+        </section>
+      </div>
+    );
+  }
+
+  // ==================== VIEW 2: 二级专属详情页 (Matches Screenshots 2 & 3) ====================
+  const currentCategoryItems: PhotoItem[] =
+    detailCategory === 'similar'
+      ? visibleSimilarClusters.flatMap((c) => c.photos)
+      : detailCategory === 'shortClip'
+        ? visibleShortClips
+        : detailCategory === 'blurry'
+          ? visibleBlurry
+          : detailCategory === 'screenshot'
+            ? visibleScreenshots
+            : visibleLarge;
+
+  const currentItemIdSet = new Set(currentCategoryItems.map((p) => p.id));
+  const activeSelectedIds = Array.from(selectedIds).filter((id) =>
+    currentItemIdSet.has(id),
+  );
+  const allSelected =
+    currentCategoryItems.length > 0 &&
+    activeSelectedIds.length === currentCategoryItems.length;
+
+  const toggleSelect = (id: string) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
@@ -370,601 +587,403 @@ export function SmartCleanView({
     });
   };
 
-  const keepAllInCluster = (cluster: SimilarCluster) => {
+  const handleToggleSelectAll = () => {
+    if (allSelected) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(currentCategoryItems.map((p) => p.id)));
+    }
+  };
+
+  const handleKeepIds = (ids: string[]) => {
+    if (ids.length === 0) return;
+    setDismissedIds((prev) => {
+      const next = new Set(prev);
+      ids.forEach((id) => next.add(id));
+      return next;
+    });
     setSelectedIds((prev) => {
       const next = new Set(prev);
-      for (const p of cluster.photos) {
-        next.delete(p.id);
-      }
+      ids.forEach((id) => next.delete(id));
       return next;
     });
   };
 
-  const deleteSelectedInCluster = (cluster: SimilarCluster) => {
-    const clusterSelected = cluster.photos
-      .map((p) => p.id)
-      .filter((id) => selectedIds.has(id));
-    if (clusterSelected.length === 0) return;
-    onBatchTrash(clusterSelected);
+  const handleDeleteIds = (ids: string[]) => {
+    if (ids.length === 0) return;
+    onBatchTrash(ids);
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      ids.forEach((id) => next.delete(id));
+      return next;
+    });
   };
 
-  const toggleSelectAll = () => {
-    if (category === 'similar') {
-      if (
-        activeSelectedIds.length >= defaultSimilarSelection.size &&
-        defaultSimilarSelection.size > 0
-      ) {
-        setSelectedIds(new Set());
-      } else {
-        setSelectedIds(new Set(defaultSimilarSelection));
-      }
-      return;
-    }
-    if (activeSelectedIds.length === visiblePhotos.length) {
-      setSelectedIds(new Set());
-    } else {
-      setSelectedIds(new Set(visiblePhotos.map((p) => p.id)));
-    }
+  const handleSmartBestPick = () => {
+    if (visibleSimilarClusters.length === 0) return;
+    const { discardIds } = pickSmartBestPhotoIds(visibleSimilarClusters);
+    setSmartIdentified(true);
+    setSelectedIds(new Set(discardIds));
+    setShowBestModal(true);
   };
 
-  const handleGlobalTrash = () => {
-    if (activeSelectedIds.length === 0) return;
-    onBatchTrash(activeSelectedIds);
-    setSelectedIds(new Set());
-  };
+  const subtitleLabel =
+    detailCategory === 'similar'
+      ? `${visibleSimilarClusters.length} 组`
+      : `${currentCategoryItems.length} 项`;
 
   return (
-    <div className="max-w-7xl mx-auto px-4 md:px-8 pt-4 md:pt-7 pb-36 md:pb-20 space-y-5">
-      {/* Header Row: 智能清理 | 重新分析 + 回收站 (Matches Screenshot 1) */}
-      <div className="flex items-center justify-between gap-3">
-        <h1 className="text-2xl md:text-3xl font-bold text-[#101828] dark:text-white tracking-tight">
-          智能清理
-        </h1>
+    <div className="min-h-[100dvh] max-w-4xl mx-auto px-3.5 md:px-8 pt-safe pb-28">
+      {/* Detail Page Top Floating Bar (Matches Screenshot 2 & 3) */}
+      <div className="sticky top-0 z-20 pt-3 pb-3 flex items-center justify-between gap-3">
+        <button
+          type="button"
+          data-testid="smart-detail-back-btn"
+          onClick={onBackToHub}
+          aria-label="返回智能清理"
+          className="frost-card w-11 h-11 rounded-full inline-flex items-center justify-center text-[#101828] dark:text-white hover:border-[#1677FF]/50 transition-all shrink-0"
+        >
+          <ChevronLeft className="w-5 h-5" aria-hidden="true" />
+        </button>
+
+        <div className="text-center min-w-0">
+          <h1 className="text-base md:text-lg font-bold text-[#101828] dark:text-white leading-tight truncate">
+            {CATEGORY_TITLES[detailCategory]}
+          </h1>
+          <p className="text-xs font-mono-num text-[#667085] dark:text-[#9AA6B2]">
+            {subtitleLabel}
+          </p>
+        </div>
 
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            data-testid="smart-reanalyze-btn"
-            onClick={handleReanalyze}
-            disabled={isReanalyzing}
-            className="frost-card min-h-[42px] px-3.5 py-2 rounded-full inline-flex items-center gap-2 text-xs sm:text-sm font-semibold text-[#101828] dark:text-white hover:border-[#14B8A6]/60 transition-all"
+            onClick={() => handleKeepIds(currentCategoryItems.map((p) => p.id))}
+            disabled={currentCategoryItems.length === 0}
+            aria-label="全部保留并跳过"
+            className="frost-card w-11 h-11 rounded-full inline-flex items-center justify-center text-[#101828] dark:text-white disabled:opacity-40 transition-all"
           >
-            <span className="w-5 h-5 rounded-full bg-gradient-to-br from-[#14D8A6] to-[#0EA5E9] text-white flex items-center justify-center shrink-0">
-              {isReanalyzing ? (
-                <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
-              ) : (
-                <Check className="w-3 h-3" strokeWidth={3} aria-hidden="true" />
-              )}
-            </span>
-            <span>{isReanalyzing ? '正在分析…' : '重新分析'}</span>
+            <ShieldCheck className="w-5 h-5" aria-hidden="true" />
           </button>
 
           <button
             type="button"
-            onClick={onOpenTrash}
-            aria-label={`打开回收站，当前 ${trashedCount} 项`}
-            className="frost-card min-h-[42px] px-3.5 py-2 rounded-full inline-flex items-center gap-1.5 text-sm font-semibold text-[#101828] dark:text-white hover:border-[#E53945]/50 transition-all shrink-0"
+            onClick={() => setSortDesc((v) => !v)}
+            aria-label={sortDesc ? '当前按时间倒序，点击切换正序' : '当前按时间正序，点击切换倒序'}
+            className="frost-card w-11 h-11 rounded-full inline-flex items-center justify-center text-[#101828] dark:text-white transition-all"
           >
-            <Trash2
-              className={`w-4 h-4 ${
-                trashedCount > 0 ? 'text-[#E53945]' : 'text-[#526071] dark:text-[#9AA6B2]'
-              }`}
-              aria-hidden="true"
-            />
-            <span className="font-mono-num">{trashedCount}</span>
+            <ArrowUpDown className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
       </div>
 
-      {/* Top Hero Health Analysis Frost Card (Matches Screenshot 1) */}
-      <section
-        data-testid="smart-health-card"
-        aria-label="图库健康分析摘要"
-        className="frost-card rounded-[28px] p-5 md:p-6 space-y-5"
-      >
-        <div className="flex items-center justify-between gap-4">
-          <div className="min-w-0 space-y-1.5">
-            <p className="text-xs sm:text-sm font-medium text-[#667085] dark:text-[#9AA6B2]">
-              可释放
-            </p>
-            <div className="flex items-baseline gap-1.5">
-              <span
-                data-testid="smart-reclaimable-value"
-                className="text-4xl sm:text-5xl font-bold font-mono-num tracking-tight bg-gradient-to-r from-[#10D8A6] via-[#0EA5E9] to-[#2563EB] bg-clip-text text-transparent"
-              >
-                {reclaimParts.value}
-              </span>
-              <span className="text-xl sm:text-2xl font-bold text-[#667085] dark:text-[#9AA6B2]">
-                {reclaimParts.unit}
-              </span>
-            </div>
-            <p className="text-xs sm:text-sm text-[#667085] dark:text-[#9AA6B2] leading-relaxed">
-              {isReanalyzing
-                ? '正在本地扫描相似连拍、2秒极短片段与模糊废片…'
-                : healthReport.healthSummary}
-            </p>
+      {/* Empty State */}
+      {currentCategoryItems.length === 0 ? (
+        <div className="frost-card rounded-[28px] p-10 text-center space-y-3 mt-6">
+          <div className="w-14 h-14 rounded-full bg-[#DCFCE7] dark:bg-[#16A34A]/20 text-[#16A34A] dark:text-[#34D399] flex items-center justify-center mx-auto">
+            <Check className="w-7 h-7" strokeWidth={2.5} aria-hidden="true" />
           </div>
-
-          <HealthScoreDial
-            score={healthReport.healthScore}
-            grade={healthReport.healthGrade}
-            analyzing={isReanalyzing}
-          />
+          <p className="text-base font-bold text-[#101828] dark:text-white">
+            该分类已全部处理完毕
+          </p>
+          <p className="text-xs text-[#667085] dark:text-[#9AA6B2]">
+            当前没有待清理的{CATEGORY_TITLES[detailCategory]}
+          </p>
+          <button
+            type="button"
+            onClick={onBackToHub}
+            className="mt-2 min-h-[42px] px-5 py-2 rounded-full bg-[#1677FF] theme-primary-btn text-white text-sm font-semibold"
+          >
+            返回智能清理
+          </button>
         </div>
+      ) : detailCategory === 'similar' ? (
+        /* ==================== 相似照片分组卡片列表 (Matches Screenshots 2 & 3) ==================== */
+        <div className="space-y-4">
+          {visibleSimilarClusters.map((cluster) => {
+            const clusterIds = cluster.photos.map((p) => p.id);
+            const clusterSelectedIds = clusterIds.filter((id) =>
+              selectedIds.has(id),
+            );
+            const hasSelection = clusterSelectedIds.length > 0;
 
-        {/* Bottom 3-Column Metric Row: 已分析 | 待处理 | 占图库 */}
-        <div className="grid grid-cols-3 divide-x divide-[#E6ECF2] dark:divide-white/10 pt-3 border-t border-[#E6ECF2]/80 dark:border-white/10 text-center">
-          <div className="px-2">
-            <p
-              data-testid="smart-analyzed-count"
-              className="text-lg sm:text-xl font-bold font-mono-num text-[#101828] dark:text-white"
-            >
-              {healthReport.analyzedCount.toLocaleString()}
-            </p>
-            <p className="text-xs text-[#667085] dark:text-[#9AA6B2] mt-0.5">
-              已分析
-            </p>
-          </div>
-          <div className="px-2">
-            <p
-              data-testid="smart-pending-count"
-              className="text-lg sm:text-xl font-bold font-mono-num text-[#101828] dark:text-white"
-            >
-              {healthReport.pendingCount.toLocaleString()}
-            </p>
-            <p className="text-xs text-[#667085] dark:text-[#9AA6B2] mt-0.5">
-              待处理
-            </p>
-          </div>
-          <div className="px-2">
-            <p
-              data-testid="smart-library-ratio"
-              className="text-lg sm:text-xl font-bold font-mono-num text-[#101828] dark:text-white"
-            >
-              {healthReport.libraryRatioLabel}
-            </p>
-            <p className="text-xs text-[#667085] dark:text-[#9AA6B2] mt-0.5">
-              占图库
-            </p>
-          </div>
-        </div>
-      </section>
-
-      {/* Section Title: 清理建议 */}
-      <div className="flex items-baseline justify-between gap-2 pt-1">
-        <h2 className="text-lg md:text-xl font-bold text-[#101828] dark:text-white">
-          清理建议
-        </h2>
-        <span className="text-xs text-[#667085] dark:text-[#9AA6B2]">
-          {category === 'similar'
-            ? '点右下角彩色图标可一键智能保留最佳'
-            : category === 'shortClip'
-              ? `已自动识别 ≤${SHORT_CLIP_MAX_SECONDS} 秒误触短视频`
-              : '勾选后安全移入回收站 / 系统最近删除'}
-        </span>
-      </div>
-
-      {/* 5 Category Segmented Cards (4 existing + new 极短片段 ≤2秒) */}
-      <div
-        role="tablist"
-        aria-label="智能清理类别"
-        className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 md:gap-3"
-      >
-        {categories.map((cat, idx) => {
-          const active = category === cat.id;
-          const isFifthFullMobile = idx === 4;
-          return (
-            <button
-              key={cat.id}
-              type="button"
-              role="tab"
-              data-testid={`smart-cat-${cat.id}`}
-              aria-selected={active}
-              onClick={() => onSelectCategory(cat.id)}
-              className={`p-3.5 rounded-[22px] text-left transition-all min-h-[76px] ${
-                isFifthFullMobile ? 'col-span-2 sm:col-span-1' : ''
-              } ${
-                active
-                  ? 'bg-[#1677FF] text-white shadow-md'
-                  : 'frost-card text-[#101828] dark:text-white hover:border-[#1677FF]/40'
-              }`}
-            >
-              <div className="flex items-baseline justify-between gap-1.5">
-                <span className="text-sm font-bold whitespace-nowrap inline-flex items-center gap-1">
-                  <span>{cat.label}</span>
-                  {'subTag' in cat && cat.subTag && (
-                    <span
-                      className={`text-[10px] font-mono-num px-1.5 py-0.5 rounded-full ${
-                        active
-                          ? 'bg-white/20 text-white'
-                          : 'bg-[#E9F2FF] dark:bg-[#1677FF]/20 text-[#1677FF]'
-                      }`}
-                    >
-                      {cat.subTag}
-                    </span>
-                  )}
-                </span>
-                <span
-                  className={`text-xs font-mono-num font-semibold shrink-0 ${
-                    active ? 'text-white/90' : 'text-[#526071] dark:text-[#9AA6B2]'
-                  }`}
-                >
-                  {cat.countText}
-                </span>
-              </div>
-              <p
-                className={`text-xs font-mono-num mt-1.5 ${
-                  active ? 'text-white/85' : 'text-[#14B8A6] dark:text-[#2DD4BF] font-semibold'
-                }`}
+            return (
+              <section
+                key={cluster.groupId}
+                className="frost-card rounded-[24px] p-3.5 sm:p-4 space-y-3"
               >
-                可释放 {formatBytes(cat.reclaimBytes)}
-              </p>
-            </button>
-          );
-        })}
-      </div>
+                {/* Cluster Header */}
+                <div className="flex items-center justify-between gap-2 px-0.5">
+                  <h2 className="text-base font-bold font-mono-num text-[#101828] dark:text-white truncate">
+                    {cluster.timestampLabel}
+                  </h2>
+                  <span className="text-xs font-medium font-mono-num text-[#667085] dark:text-[#9AA6B2] shrink-0">
+                    {cluster.photos.length} 张
+                  </span>
+                </div>
 
-      {/* Similar Photos View (With ✨最佳 badge & Floating Rainbow AI Button) */}
-      {category === 'similar' ? (
-        similarClusters.length > 0 ? (
-          <div className="space-y-5">
-            {similarClusters.map((cluster) => {
-              const bestId = getClusterBestId(cluster);
-              const clusterSelectedCount = cluster.photos.filter((p) =>
-                selectedIds.has(p.id),
-              ).length;
+                {/* 3-Column Square Grid */}
+                <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
+                  {cluster.photos.map((photo) => {
+                    const isBest = smartIdentified && photo.id === cluster.bestPhotoId;
+                    const isSelected = selectedIds.has(photo.id);
 
-              return (
-                <section
-                  key={cluster.groupId}
-                  className="frost-card rounded-[26px] p-4 md:p-5 space-y-3.5"
-                >
-                  {/* Group Header: Timestamp + Count */}
-                  <div className="flex items-center justify-between gap-3">
-                    <div>
-                      <h3 className="text-sm md:text-base font-bold text-[#101828] dark:text-white font-mono-num">
-                        {cluster.timestampLabel}
-                      </h3>
-                      <p className="text-xs text-[#526071] dark:text-[#9AA6B2] mt-0.5">
-                        {cluster.label} · 清理其余可省{' '}
-                        <span className="font-mono-num font-semibold">
-                          {formatBytes(cluster.reclaimableBytes)}
-                        </span>
-                      </p>
-                    </div>
-                    <span className="text-xs font-mono-num font-semibold text-[#526071] dark:text-[#9AA6B2] shrink-0">
-                      {cluster.photos.length} 张
-                    </span>
-                  </div>
-
-                  {/* 3-col mobile / 4-col desktop photo comparison grid */}
-                  <div className="grid grid-cols-3 lg:grid-cols-4 gap-2 md:gap-3">
-                    {cluster.photos.map((photo) => {
-                      const isBest = photo.id === bestId;
-                      const isSelected = selectedIds.has(photo.id);
-
-                      return (
-                        <div
-                          key={photo.id}
-                          onClick={(e) => {
-                            if ((e.target as HTMLElement).closest('button')) return;
-                            toggleId(photo.id);
-                          }}
-                          className={`relative aspect-square rounded-2xl overflow-hidden bg-[#DCE6F2] dark:bg-[#1C232D] cursor-pointer transition-all ${
-                            isBest
-                              ? 'ring-3 ring-[#F4C430] ring-offset-1 dark:ring-offset-[#161B22]'
-                              : ''
-                          }`}
+                    return (
+                      <div
+                        key={photo.id}
+                        className="relative aspect-square rounded-xl overflow-hidden bg-[#101828]"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onInspect(photo)}
+                          aria-label={`预览 ${photo.title}`}
+                          className="w-full h-full block"
                         >
-                          <PhotoMedia photo={photo} />
+                          <PhotoMedia photo={photo} thumbnail />
+                        </button>
 
-                          {isSelected && (
-                            <div
-                              aria-hidden="true"
-                              className="absolute inset-0 bg-black/25 pointer-events-none"
-                            />
-                          )}
+                        {/* Top-Right ✨ 最佳 Badge (Only shown after Smart Best Pick runs) */}
+                        {isBest && (
+                          <span
+                            data-testid={`best-badge-${photo.id}`}
+                            className="absolute top-1.5 right-1.5 px-2 py-0.5 rounded-full bg-black/72 backdrop-blur-xs text-white text-[10px] font-semibold inline-flex items-center gap-0.5 pointer-events-none"
+                          >
+                            <Sparkles className="w-2.5 h-2.5 text-[#FDE047]" aria-hidden="true" />
+                            <span>最佳</span>
+                          </span>
+                        )}
 
-                          <div className="absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/75 to-transparent pointer-events-none" />
-
-                          {/* ✨ 最佳 Badge (Matching Screenshot 2 top-right pill) */}
-                          {isBest && (
-                            <span
-                              data-testid={`best-badge-${photo.id}`}
-                              className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-[#111827]/75 backdrop-blur-xs text-white text-[11px] font-bold inline-flex items-center gap-1 shadow-sm pointer-events-none"
-                            >
-                              <Sparkles className="w-3 h-3 text-[#FACC15]" aria-hidden="true" />
-                              <span>最佳</span>
-                            </span>
-                          )}
-
-                          {/* Bottom-left File Size */}
-                          <span className="absolute bottom-2 left-2.5 text-[11px] sm:text-xs font-mono-num font-semibold text-white drop-shadow-xs pointer-events-none">
+                        {/* Optional file size badge when gridShowFileSize === 'all' */}
+                        {showGridFileSize && (
+                          <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/60 text-white text-[10px] font-mono-num font-semibold pointer-events-none">
                             {formatBytes(photo.sizeBytes)}
                           </span>
+                        )}
 
-                          {/* Bottom-right Selection Checkbox Circle */}
-                          <button
-                            type="button"
-                            role="checkbox"
-                            aria-checked={isSelected}
-                            aria-label={`选择清理 ${photo.title}`}
-                            onClick={() => toggleId(photo.id)}
-                            className="absolute bottom-0 right-0 min-w-[44px] min-h-[44px] flex items-end justify-end p-2"
-                          >
-                            <span
-                              className={`w-6 h-6 rounded-full flex items-center justify-center border-2 transition-all ${
-                                isSelected
-                                  ? 'bg-[#1677FF] border-white text-white shadow-xs'
-                                  : 'bg-black/25 border-white/85 text-transparent hover:bg-black/45'
-                              }`}
-                            >
-                              <Check className="w-3.5 h-3.5" strokeWidth={3} aria-hidden="true" />
-                            </span>
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  {/* Per-Group Action Row: 保留全部 | 删除已选 */}
-                  <div className="flex items-center justify-around pt-1 border-t border-[#E6ECF2] dark:border-white/10 text-xs sm:text-sm font-semibold">
-                    <button
-                      type="button"
-                      onClick={() => keepAllInCluster(cluster)}
-                      className="min-h-[40px] px-4 py-1.5 inline-flex items-center gap-1.5 text-[#526071] dark:text-[#9AA6B2] hover:text-[#101828] dark:hover:text-white transition-colors"
-                    >
-                      <Eye className="w-4 h-4" aria-hidden="true" />
-                      <span>保留全部</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={clusterSelectedCount === 0}
-                      onClick={() => deleteSelectedInCluster(cluster)}
-                      className="min-h-[40px] px-4 py-1.5 inline-flex items-center gap-1.5 text-[#1677FF] hover:text-[#0E64DE] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-                    >
-                      <Trash2 className="w-4 h-4" aria-hidden="true" />
-                      <span>
-                        删除已选{clusterSelectedCount > 0 ? ` (${clusterSelectedCount})` : ''}
-                      </span>
-                    </button>
-                  </div>
-                </section>
-              );
-            })}
-          </div>
-        ) : (
-          <EmptySmartCard label="相似照片" />
-        )
-      ) : visiblePhotos.length > 0 ? (
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5">
-          {visiblePhotos.map((photo) => {
-            const isSelected = selectedIds.has(photo.id);
-            const isShortClip = category === 'shortClip';
-            return (
-              <div
-                key={photo.id}
-                data-testid={`smart-item-${photo.id}`}
-                className={`frost-card rounded-[22px] overflow-hidden transition-all ${
-                  isSelected ? 'ring-2 ring-[#1677FF]' : ''
-                }`}
-              >
-                <div
-                  className="relative aspect-[3/4] bg-[#DCE6F2] dark:bg-[#1C232D] cursor-pointer"
-                  onClick={(e) => {
-                    if ((e.target as HTMLElement).closest('button')) return;
-                    toggleId(photo.id);
-                  }}
-                >
-                  <PhotoMedia photo={photo} />
-                  <div className="absolute inset-0 bg-gradient-to-b from-black/45 via-transparent to-black/75 pointer-events-none" />
-
-                  {/* Short clip duration pill top-left */}
-                  {isShortClip && (
-                    <span className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full bg-black/65 backdrop-blur-xs text-[#FACC15] text-xs font-mono-num font-bold inline-flex items-center gap-1 pointer-events-none">
-                      <Film className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>{formatClipDuration(photo.durationSec)}</span>
-                    </span>
-                  )}
-
-                  {!isShortClip && photo.mediaType === 'video' && (
-                    <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-full bg-black/55 text-white text-[11px] font-mono-num font-semibold inline-flex items-center gap-1 pointer-events-none">
-                      <Video className="w-3 h-3" aria-hidden="true" />
-                      <span>{formatClipDuration(photo.durationSec)}</span>
-                    </span>
-                  )}
-
-                  <button
-                    type="button"
-                    role="checkbox"
-                    aria-checked={isSelected}
-                    aria-label={`选择清理 ${photo.title}`}
-                    onClick={() => toggleId(photo.id)}
-                    className="absolute bottom-0 right-0 min-w-[44px] min-h-[44px] flex items-end justify-end p-2.5"
-                  >
-                    <span
-                      className={`w-6 h-6 rounded-full flex items-center justify-center border-2 transition-colors ${
-                        isSelected
-                          ? 'bg-[#1677FF] border-white text-white'
-                          : 'bg-black/30 border-white/85 text-transparent'
-                      }`}
-                    >
-                      <Check className="w-3.5 h-3.5" strokeWidth={3} aria-hidden="true" />
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => onInspect(photo)}
-                    aria-label={`放大查看 ${photo.title}`}
-                    className="absolute top-2 right-2 min-w-[40px] min-h-[40px] rounded-full bg-black/45 hover:bg-black/70 text-white flex items-center justify-center transition-colors"
-                  >
-                    <Eye className="w-4 h-4" aria-hidden="true" />
-                  </button>
-
-                  <div className="absolute left-3 right-12 bottom-2.5 text-xs text-white font-mono-num font-semibold truncate pointer-events-none">
-                    {isShortClip
-                      ? formatBytes(photo.sizeBytes)
-                      : `${formatBytes(photo.sizeBytes)} · 清晰 ${photo.sharpnessScore}`}
-                  </div>
+                        {/* Bottom-Right Selection Circle */}
+                        <button
+                          type="button"
+                          onClick={() => toggleSelect(photo.id)}
+                          aria-label={isSelected ? `取消选中 ${photo.title}` : `选中 ${photo.title}`}
+                          aria-pressed={isSelected}
+                          className={`absolute bottom-1.5 right-1.5 w-7 h-7 rounded-full border-2 flex items-center justify-center transition-all ${
+                            isSelected
+                              ? 'bg-[#64748B]/90 border-white text-white shadow-sm'
+                              : 'bg-black/25 border-white/90 text-transparent'
+                          }`}
+                        >
+                          <Check className="w-3.5 h-3.5" strokeWidth={2.8} aria-hidden="true" />
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
 
-                <div className="p-3">
-                  <p className="text-sm font-semibold text-[#101828] dark:text-white truncate">
-                    {photo.title}
-                  </p>
-                  <p className="text-xs text-[#526071] dark:text-[#9AA6B2] font-mono-num mt-0.5 truncate">
-                    {isShortClip
-                      ? `${photo.width}×${photo.height} · ${formatShortDate(photo.takenAt)}`
-                      : `${formatShortDate(photo.takenAt)} · ${photo.album}`}
-                  </p>
+                {/* Card Footer: 保留全部 (default) OR 保留全部 | 删除已选 (when selected) */}
+                <div className="pt-2 border-t border-[#EAECF0]/80 dark:border-white/10 flex items-center justify-around gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleKeepIds(clusterIds)}
+                    className="flex-1 min-h-[38px] rounded-xl text-xs sm:text-sm font-medium text-[#667085] dark:text-[#9AA6B2] hover:text-[#101828] dark:hover:text-white inline-flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <ShieldCheck className="w-4 h-4" aria-hidden="true" />
+                    <span>保留全部</span>
+                  </button>
+
+                  {hasSelection && (
+                    <>
+                      <span className="w-px h-4 bg-[#E4E7EC] dark:bg-white/15" aria-hidden="true" />
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteIds(clusterSelectedIds)}
+                        className="flex-1 min-h-[38px] rounded-xl text-xs sm:text-sm font-semibold text-[#D93848] hover:bg-[#FFF0F1] dark:hover:bg-[#D93848]/15 inline-flex items-center justify-center gap-1.5 transition-colors"
+                      >
+                        <Trash2 className="w-4 h-4" aria-hidden="true" />
+                        <span>删除已选</span>
+                      </button>
+                    </>
+                  )}
                 </div>
-              </div>
+              </section>
             );
           })}
         </div>
       ) : (
-        <EmptySmartCard
-          label={categories.find((c) => c.id === category)?.label ?? '该分类'}
-        />
+        /* ==================== 其余分类统一二级网格 (极短片段 / 模糊 / 截屏 / 超大文件) ==================== */
+        <section className="frost-card rounded-[24px] p-3.5 sm:p-4">
+          <div className="grid grid-cols-3 gap-1.5 sm:gap-2.5">
+            {currentCategoryItems.map((photo) => {
+              const isSelected = selectedIds.has(photo.id);
+              return (
+                <div
+                  key={photo.id}
+                  data-testid={
+                    detailCategory === 'shortClip'
+                      ? `short-clip-card-${photo.id}`
+                      : undefined
+                  }
+                  className="relative aspect-square rounded-xl overflow-hidden bg-[#101828]"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onInspect(photo)}
+                    aria-label={`预览 ${photo.title}`}
+                    className="w-full h-full block"
+                  >
+                    <PhotoMedia photo={photo} thumbnail />
+                  </button>
+
+                  <div className="absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-black/75 to-transparent pointer-events-none" />
+
+                  {detailCategory === 'shortClip' && (
+                    <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-full bg-black/68 text-white text-[10px] font-bold font-mono-num inline-flex items-center gap-0.5 pointer-events-none">
+                      <Film className="w-2.5 h-2.5" aria-hidden="true" />
+                      {formatClipDuration(photo.durationSec)}
+                    </span>
+                  )}
+
+                  {detailCategory === 'blurry' && (
+                    <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-full bg-black/68 text-white text-[10px] font-bold font-mono-num pointer-events-none">
+                      清晰 {photo.sharpnessScore}
+                    </span>
+                  )}
+
+                  <span className="absolute bottom-1.5 left-1.5 right-10 text-white text-[10px] font-mono-num font-semibold truncate pointer-events-none">
+                    {formatBytes(photo.sizeBytes)}
+                  </span>
+
+                  <button
+                    type="button"
+                    onClick={() => toggleSelect(photo.id)}
+                    aria-label={isSelected ? `取消选中 ${photo.title}` : `选中 ${photo.title}`}
+                    aria-pressed={isSelected}
+                    className={`absolute bottom-1.5 right-1.5 w-7 h-7 rounded-full border-2 flex items-center justify-center transition-all ${
+                      isSelected
+                        ? 'bg-[#1677FF] border-white text-white shadow-sm'
+                        : 'bg-black/25 border-white/90 text-transparent'
+                    }`}
+                  >
+                    <Check className="w-3.5 h-3.5" strokeWidth={2.8} aria-hidden="true" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
       )}
 
-      {/* Floating Rainbow AI Smart Best-Photo Button (Matches Screenshot 2 Red Arrow) */}
-      {category === 'similar' && similarClusters.length > 0 && (
+      {/* Floating Rainbow AI Smart Best-Pick Button (Only on 相似照片 detail page) */}
+      {detailCategory === 'similar' && visibleSimilarClusters.length > 0 && (
         <button
           type="button"
-          data-testid="smart-best-ai-btn"
-          onClick={handleRunSmartBestDetection}
-          disabled={isDetectingBest}
+          data-testid="smart-best-pick-btn"
+          onClick={handleSmartBestPick}
           aria-label="智能识别并保留每组最佳照片"
           title="智能识别并保留每组最佳照片"
-          className="fixed bottom-[126px] md:bottom-[82px] right-4 md:right-8 z-30 w-14 h-14 rounded-full frost-card shadow-xl hover:scale-105 active:scale-95 flex items-center justify-center transition-all border border-white/80 dark:border-white/15"
+          className="fixed bottom-24 right-4 md:right-8 z-30 w-14 h-14 rounded-full frost-card shadow-[0_8px_28px_rgba(16,24,40,0.18)] border border-white/90 dark:border-white/15 flex items-center justify-center hover:scale-105 active:scale-95 transition-transform"
         >
-          {isDetectingBest ? (
-            <Loader2 className="w-7 h-7 text-[#1677FF] animate-spin" aria-hidden="true" />
-          ) : (
-            <RainbowAIIcon className="w-9 h-9" />
-          )}
+          <RainbowAIIcon />
         </button>
       )}
 
-      {/* Bottom Floating Selection Bar */}
-      {visiblePhotos.length > 0 && (
-        <div className="fixed bottom-[72px] md:bottom-6 left-1/2 -translate-x-1/2 z-30 w-[calc(100%-2rem)] max-w-xl flex items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={toggleSelectAll}
-            className="frost-card min-h-[44px] px-4 py-2 rounded-full text-xs sm:text-sm font-semibold text-[#101828] dark:text-white whitespace-nowrap shadow-md"
-          >
-            {activeSelectedIds.length > 0 ? '取消全选' : '全选'}
-          </button>
-
-          <div className="frost-card min-h-[44px] px-4 py-2 rounded-full inline-flex items-center gap-2 text-xs sm:text-sm font-semibold text-[#101828] dark:text-white shadow-md min-w-0">
-            <span data-testid="smart-selected-summary" className="truncate">
-              已选择{' '}
-              <strong className="font-mono-num text-[#1677FF]">
-                {activeSelectedIds.length}
-              </strong>{' '}
-              项
-              {selectedBytes > 0 ? ` · ${formatBytes(selectedBytes)}` : ''}
-            </span>
-            {activeSelectedIds.length > 0 && (
-              <button
-                type="button"
-                aria-label="清空已选"
-                onClick={() => setSelectedIds(new Set())}
-                className="text-[#667085] hover:text-[#101828] dark:hover:text-white"
-              >
-                <X className="w-4 h-4" aria-hidden="true" />
-              </button>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            {activeSelectedIds.length > 0 && (
-              <button
-                type="button"
-                aria-label="预览第一张选中照片"
-                onClick={() => {
-                  const first = photoMap.get(activeSelectedIds[0]);
-                  if (first) onInspect(first);
-                }}
-                className="frost-card w-11 h-11 rounded-full flex items-center justify-center text-[#101828] dark:text-white shadow-md"
-              >
-                <Eye className="w-4 h-4" aria-hidden="true" />
-              </button>
-            )}
+      {/* Detail Page Floating Bottom Action Bar (Matches Screenshots 2 & 3) */}
+      {currentCategoryItems.length > 0 && (
+        <div
+          data-testid="smart-detail-bottom-bar"
+          className="fixed bottom-3 left-3 right-3 z-30 pb-safe pointer-events-none"
+        >
+          <div className="max-w-md mx-auto flex items-center justify-between gap-2 pointer-events-auto">
             <button
               type="button"
-              disabled={activeSelectedIds.length === 0}
-              onClick={handleGlobalTrash}
-              aria-label={`移入回收站（${activeSelectedIds.length} 项）`}
-              className="min-w-[44px] min-h-[44px] px-4 rounded-full bg-[#E53945] hover:bg-[#CC2B36] disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 shadow-md transition-all"
+              onClick={handleToggleSelectAll}
+              className="frost-card min-h-[46px] px-4 rounded-full text-sm font-semibold text-[#101828] dark:text-white shadow-md active:scale-95 transition-all shrink-0"
             >
-              <Trash2 className="w-4 h-4" aria-hidden="true" />
-              <span className="hidden sm:inline">移入回收站</span>
+              {allSelected ? '取消全选' : '全选'}
             </button>
+
+            <div className="frost-card min-h-[46px] px-4 rounded-full inline-flex items-center justify-center gap-1.5 text-sm font-semibold text-[#101828] dark:text-white shadow-md">
+              <span data-testid="smart-selected-count" className="font-mono-num">
+                已选择 {activeSelectedIds.length} 项
+              </span>
+              {activeSelectedIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedIds(new Set())}
+                  aria-label="清空已选"
+                  className="w-5 h-5 rounded-full hover:bg-black/10 dark:hover:bg-white/15 inline-flex items-center justify-center text-[#667085] dark:text-[#9AA6B2]"
+                >
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={activeSelectedIds.length === 0}
+                onClick={() => handleKeepIds(activeSelectedIds)}
+                aria-label="保留并跳过已选项目"
+                className="frost-card w-[46px] h-[46px] rounded-full inline-flex items-center justify-center text-[#101828] dark:text-white disabled:opacity-40 shadow-md active:scale-95 transition-all"
+              >
+                <ShieldCheck className="w-5 h-5" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                data-testid="smart-detail-delete-btn"
+                disabled={activeSelectedIds.length === 0}
+                onClick={() => handleDeleteIds(activeSelectedIds)}
+                aria-label={`删除已选 ${activeSelectedIds.length} 项`}
+                className={`w-[46px] h-[46px] rounded-full inline-flex items-center justify-center shadow-md active:scale-95 transition-all disabled:opacity-40 ${
+                  activeSelectedIds.length > 0
+                    ? 'bg-[#D93848] text-white'
+                    : 'frost-card text-[#667085] dark:text-[#9AA6B2]'
+                }`}
+              >
+                <Trash2 className="w-5 h-5" aria-hidden="true" />
+              </button>
+            </div>
           </div>
         </div>
       )}
 
-      {/* Smart Best-Photo Detection Success Modal (Matches Screenshot 2) */}
-      {bestResultDialogOpen && (
+      {/* Smart Best-Pick Confirmation Modal (Matches Screenshot 3) */}
+      {showBestModal && (
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="识别成功"
-          data-testid="smart-best-success-dialog"
-          className="fixed inset-0 z-50 bg-black/35 backdrop-blur-xs flex items-center justify-center p-5"
-          onClick={() => setBestResultDialogOpen(false)}
+          aria-labelledby="smart-best-modal-title"
+          data-testid="smart-best-modal"
+          className="fixed inset-0 z-50 bg-black/35 backdrop-blur-xs flex items-center justify-center p-6"
+          onClick={() => setShowBestModal(false)}
         >
           <div
-            className="w-full max-w-[320px] rounded-[28px] bg-white/92 dark:bg-[#1C232D]/95 backdrop-blur-xl border border-white/80 dark:border-white/15 p-6 shadow-2xl space-y-5"
+            className="w-full max-w-[300px] rounded-[28px] bg-white/92 dark:bg-[#1E2530]/95 backdrop-blur-2xl border border-white/80 dark:border-white/12 shadow-2xl p-6 space-y-5"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="space-y-1.5">
-              <h3 className="text-lg font-bold text-[#101828] dark:text-white">
+              <h3
+                id="smart-best-modal-title"
+                className="text-lg font-bold text-[#101828] dark:text-white"
+              >
                 识别成功
               </h3>
-              <p className="text-sm text-[#475467] dark:text-[#B8C4D0]">
+              <p className="text-sm text-[#475467] dark:text-[#C9D1D9]">
                 已为每组照片保留最佳照片
               </p>
-              {lastDetectedStats && (
-                <p className="text-xs text-[#667085] dark:text-[#8B949E] pt-0.5">
-                  共保留 {lastDetectedStats.groupCount} 张最佳，自动勾选{' '}
-                  {lastDetectedStats.discardCount} 张相似照片
-                </p>
-              )}
             </div>
 
             <button
               type="button"
-              data-testid="smart-best-confirm-btn"
-              onClick={() => setBestResultDialogOpen(false)}
-              className="w-full min-h-[46px] rounded-full bg-[#E6ECF2] hover:bg-[#DCE4EE] dark:bg-white/14 dark:hover:bg-white/20 text-[#101828] dark:text-white text-sm font-bold transition-colors"
+              data-testid="smart-best-modal-confirm"
+              onClick={() => setShowBestModal(false)}
+              className="w-full min-h-[48px] rounded-full bg-[#E4E7EC] hover:bg-[#D0D5DD] dark:bg-white/15 dark:hover:bg-white/25 text-[#101828] dark:text-white text-sm font-bold transition-colors"
             >
               确定
             </button>
           </div>
         </div>
       )}
-    </div>
-  );
-}
-
-function EmptySmartCard({ label }: { label: string }) {
-  return (
-    <div className="frost-card rounded-[28px] p-10 text-center space-y-3">
-      <div className="w-12 h-12 rounded-2xl bg-[#DCFCE7] dark:bg-[#16A34A]/20 text-[#16A34A] flex items-center justify-center mx-auto">
-        <CheckCircle2 className="w-6 h-6" aria-hidden="true" />
-      </div>
-      <h2 className="text-lg font-bold text-[#101828] dark:text-white">
-        暂无待清理的{label}
-      </h2>
-      <p className="text-sm text-[#526071] dark:text-[#9AA6B2]">
-        当前相册在此分类下已经非常干净。
-      </p>
     </div>
   );
 }

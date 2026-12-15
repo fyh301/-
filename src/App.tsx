@@ -29,10 +29,10 @@ import type {
   SortDirection,
   ThemeMode,
 } from './types/photo';
-import { analyzeLocalFiles } from './utils/localImport';
 import {
   applyCompressionResults,
   applySwipeDecision,
+  batchKeepPhotos,
   batchMoveToTrash,
   computeCleanupStats,
   computeSmartHealthReport,
@@ -42,7 +42,8 @@ import {
   filterOrganizePhotos,
   formatBytes,
   getBlurryPhotos,
-  getDeckPhotos,
+  getDeckScopeKey,
+  getFolderSwipePhotos,
   getLargePhotos,
   getOnThisDayPhotos,
   getScreenshotPhotos,
@@ -60,6 +61,7 @@ import {
 
 const STORAGE_KEY = 'eternal_album_library_v4';
 const PREFS_KEY = 'eternal_album_prefs_v2';
+const LAST_VIEWED_KEY = 'eternal_album_last_viewed_v1';
 
 interface ToastState {
   message: string;
@@ -78,17 +80,38 @@ const THEME_META_COLOR: Record<ThemeMode, string> = {
 const DEFAULT_PREFERENCES: AppPreferences = {
   theme: 'white',
   defaultCompressionPreset: 'balanced',
+  livePhotoAutoplay: 'off',
+  organizeStartPosition: 'first_unreviewed',
+  gridShowFileSize: 'compress',
+  swipeDeleteHaptics: true,
 };
 
+function loadLastViewedMap(): Record<string, string> {
+  try {
+    const raw = window.localStorage.getItem(LAST_VIEWED_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, string>;
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
 function createInitialState(): PhotoLibraryState {
+  const nativeAndroid = isAndroidNativeRuntime();
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as PhotoLibraryState;
       if (parsed && Array.isArray(parsed.photos) && parsed.photos.length > 0) {
-        // Filter out stale blob URLs from previous browser sessions
+        // Filter out stale blob URLs; on Android APK also strip any sample seed photos
         const validPhotos = parsed.photos.filter(
-          (p) => !p.isLocalImport && (!p.src || !p.src.startsWith('blob:')),
+          (p) =>
+            !p.isLocalImport &&
+            (!p.src || !p.src.startsWith('blob:')) &&
+            (!nativeAndroid || Boolean(p.nativeUri)),
         );
         if (validPhotos.length > 0) {
           return {
@@ -104,9 +127,10 @@ function createInitialState(): PhotoLibraryState {
       }
     }
   } catch {
-    // Fallback to clean seed state if localStorage is unavailable or malformed
+    // Fallback below if localStorage is unavailable or malformed
   }
-  return resetAllReviews(SEED_PHOTOS);
+  // On real Android APK, start completely empty until real device MediaStore scan completes (zero sample photos)
+  return resetAllReviews(nativeAndroid ? [] : SEED_PHOTOS);
 }
 
 function loadPreferences(): AppPreferences {
@@ -125,6 +149,27 @@ function loadPreferences(): AppPreferences {
           parsed.defaultCompressionPreset === 'balanced'
             ? parsed.defaultCompressionPreset
             : 'balanced',
+        livePhotoAutoplay:
+          parsed.livePhotoAutoplay === 'full' ||
+          parsed.livePhotoAutoplay === 'brief' ||
+          parsed.livePhotoAutoplay === 'off'
+            ? parsed.livePhotoAutoplay
+            : 'off',
+        organizeStartPosition:
+          parsed.organizeStartPosition === 'last_viewed' ||
+          parsed.organizeStartPosition === 'first_unreviewed'
+            ? parsed.organizeStartPosition
+            : 'first_unreviewed',
+        gridShowFileSize:
+          parsed.gridShowFileSize === 'off' ||
+          parsed.gridShowFileSize === 'compress' ||
+          parsed.gridShowFileSize === 'all'
+            ? parsed.gridShowFileSize
+            : 'compress',
+        swipeDeleteHaptics:
+          typeof parsed.swipeDeleteHaptics === 'boolean'
+            ? parsed.swipeDeleteHaptics
+            : true,
       };
     }
   } catch {
@@ -170,13 +215,19 @@ export default function App() {
     null,
   );
 
-  const [smartCategory, setSmartCategory] = useState<SmartCategory>('similar');
+  const [smartDetailCategory, setSmartDetailCategory] =
+    useState<SmartCategory | null>(null);
   const [inspectedPhotoId, setInspectedPhotoId] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
-  const [isImporting, setIsImporting] = useState(false);
+  const [isScanningGallery, setIsScanningGallery] = useState(false);
+  const [nativePermissionDenied, setNativePermissionDenied] = useState(false);
+  const [customAlbums, setCustomAlbums] = useState<string[]>([]);
+  const [lastViewedMap, setLastViewedMap] =
+    useState<Record<string, string>>(loadLastViewedMap);
   const isOnline = useOnlineStatus();
+  const isNativeAndroid = isAndroidNativeRuntime();
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const autoScannedRef = useRef(false);
   const toastTimerRef = useRef<number | null>(null);
 
   // Persist library state (excluding ephemeral blob URLs)
@@ -265,23 +316,41 @@ export default function App() {
     [library.photos],
   );
 
+  // Derive album list strictly from real scanned device photos + user-created albums (no hardcoded mock names)
   const availableAlbumNames = useMemo(() => {
-    const base = new Set<string>(['雪山旅行', '日常美食', '猫咪日记', '城市街拍', '家庭影集']);
+    const counts = new Map<string, number>();
     for (const p of library.photos) {
-      if (p.album) base.add(p.album);
+      if (p.status === 'deleted' || !p.album) continue;
+      counts.set(p.album, (counts.get(p.album) ?? 0) + 1);
     }
-    return Array.from(base);
-  }, [library.photos]);
+    const sortedRealAlbums = Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'zh-CN'))
+      .map(([name]) => name);
+
+    const combined = [...sortedRealAlbums];
+    for (const custom of customAlbums) {
+      if (!combined.includes(custom)) {
+        combined.unshift(custom);
+      }
+    }
+    return combined;
+  }, [customAlbums, library.photos]);
 
   const deckPhotos = useMemo(
     () =>
-      swipeDeckFilter ? getDeckPhotos(library.photos, swipeDeckFilter) : [],
+      swipeDeckFilter
+        ? getFolderSwipePhotos(library.photos, swipeDeckFilter)
+        : [],
     [library.photos, swipeDeckFilter],
   );
   const deckTitle = useMemo(
     () =>
       swipeDeckFilter ? describeDeckFilter(swipeDeckFilter, library.photos) : '',
     [swipeDeckFilter, library.photos],
+  );
+  const currentDeckScopeKey = useMemo(
+    () => (swipeDeckFilter ? getDeckScopeKey(swipeDeckFilter) : ''),
+    [swipeDeckFilter],
   );
 
   const folderKeptFallback = useMemo(() => {
@@ -391,6 +460,9 @@ export default function App() {
     if (tab !== 'organize') {
       setSwipeDeckFilter(null);
     }
+    if (tab !== 'smart') {
+      setSmartDetailCategory(null);
+    }
   }, []);
 
   const handleOpenSwipeDeck = useCallback((filter: DeckFilter) => {
@@ -402,19 +474,24 @@ export default function App() {
   const handleSwipeDecision = useCallback(
     (photoId: string, decision: 'trash' | 'keep' | 'favorite') => {
       setLibrary((prev) => applySwipeDecision(prev, photoId, decision));
-      if (decision === 'trash') {
+      if (decision === 'trash' && !swipeDeckFilter) {
         showToast('已移入待清理回收站', true);
       } else if (decision === 'favorite') {
         showToast('已收藏并保留', true);
       }
     },
-    [showToast],
+    [showToast, swipeDeckFilter],
   );
 
   const handleMoveToAlbum = useCallback(
     (photoId: string, targetAlbum: string) => {
-      setLibrary((prev) => movePhotoToAlbum(prev, photoId, targetAlbum));
-      showToast(`已一键归类到「${targetAlbum}」`, true);
+      const trimmed = targetAlbum.trim();
+      if (!trimmed) return;
+      setCustomAlbums((prev) =>
+        prev.includes(trimmed) ? prev : [trimmed, ...prev],
+      );
+      setLibrary((prev) => movePhotoToAlbum(prev, photoId, trimmed));
+      showToast(`已一键归类到「${trimmed}」`, true);
     },
     [showToast],
   );
@@ -432,6 +509,15 @@ export default function App() {
       if (photoIds.length === 0) return;
       setLibrary((prev) => batchMoveToTrash(prev, photoIds));
       showToast(`已将 ${photoIds.length} 项移入回收站`, true);
+    },
+    [showToast],
+  );
+
+  const handleBatchKeep = useCallback(
+    (photoIds: string[]) => {
+      if (photoIds.length === 0) return;
+      setLibrary((prev) => batchKeepPhotos(prev, photoIds));
+      showToast(`已保留 ${photoIds.length} 项`, true);
     },
     [showToast],
   );
@@ -507,31 +593,54 @@ export default function App() {
 
   const handleScanNativeGallery = useCallback(async () => {
     if (!isAndroidNativeRuntime()) {
-      fileInputRef.current?.click();
+      showToast('当前为网页预览模式；安装安卓 APK 后将自动授权并读取本机相册', false);
       return;
     }
-    setIsImporting(true);
+    setIsScanningGallery(true);
     try {
       const result = await requestAndScanNativeGallery();
       if (!result.granted) {
-        showToast('未获得系统相册权限，请在系统设置中允许永恒相册访问照片与视频', false);
+        setNativePermissionDenied(true);
+        showToast('需要相册权限才能读取本机照片，请允许授权后重试', false);
         return;
       }
+      setNativePermissionDenied(false);
       if (result.items.length === 0) {
         showToast('未在系统相册中扫描到照片或视频', false);
         return;
       }
-      setLibrary((prev) => ({
-        ...prev,
-        photos: result.items,
-      }));
-      showToast(`已自动扫描手机相册，共加载 ${result.items.length} 项媒体`, false);
-      setActiveTab('organize');
-      setSwipeDeckFilter(null);
+      setLibrary((prev) => {
+        const previousById = new Map(prev.photos.map((p) => [p.id, p]));
+        const merged = result.items.map((item) => {
+          const existing = previousById.get(item.id);
+          if (!existing) return item;
+          return {
+            ...item,
+            status: existing.status,
+            favorite: existing.favorite,
+            album: existing.inUserAlbum ? existing.album : item.album,
+            inUserAlbum: existing.inUserAlbum,
+            compressedPreset: existing.compressedPreset,
+            compressionCount: existing.compressionCount,
+          };
+        });
+        return {
+          ...prev,
+          photos: merged,
+        };
+      });
+      showToast(`已加载本机相册，共 ${result.items.length} 项媒体`, false);
     } finally {
-      setIsImporting(false);
+      setIsScanningGallery(false);
     }
   }, [showToast]);
+
+  // Automatically request gallery permission and scan real device media on Android APK startup
+  useEffect(() => {
+    if (!isNativeAndroid || autoScannedRef.current) return;
+    autoScannedRef.current = true;
+    void handleScanNativeGallery();
+  }, [handleScanNativeGallery, isNativeAndroid]);
 
   const handleToggleFavorite = useCallback((photoId: string) => {
     setLibrary((prev) => toggleFavoritePhoto(prev, photoId));
@@ -545,49 +654,40 @@ export default function App() {
     setPreferences((prev) => ({ ...prev, defaultCompressionPreset: preset }));
   }, []);
 
+  const handleUpdatePreferences = useCallback((patch: Partial<AppPreferences>) => {
+    setPreferences((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleRecordLastViewed = useCallback((scopeKey: string, photoId: string) => {
+    if (!scopeKey || !photoId) return;
+    setLastViewedMap((prev) => {
+      if (prev[scopeKey] === photoId) return prev;
+      const next = { ...prev, [scopeKey]: photoId };
+      try {
+        window.localStorage.setItem(LAST_VIEWED_KEY, JSON.stringify(next));
+      } catch {
+        // ignore quota errors
+      }
+      return next;
+    });
+  }, []);
+
   const handleResetDemo = useCallback(() => {
     setLibrary(resetAllReviews(SEED_PHOTOS));
+    setLastViewedMap({});
+    try {
+      window.localStorage.removeItem(LAST_VIEWED_KEY);
+    } catch {
+      // ignore
+    }
     setSwipeDeckFilter(null);
     setTrashOpen(false);
     setActiveTab('organize');
     showToast('已恢复初始样例相册', false);
   }, [showToast]);
 
-  const handleTriggerImport = useCallback(() => {
-    fileInputRef.current?.click();
-  }, []);
-
-  const handleFileChange = useCallback(
-    async (e: React.ChangeEvent<HTMLInputElement>) => {
-      const files = e.target.files;
-      if (!files || files.length === 0) return;
-
-      setIsImporting(true);
-      try {
-        const imported = await analyzeLocalFiles(files);
-        if (imported.length === 0) {
-          showToast('未检测到可用的本地照片或视频文件', false);
-          return;
-        }
-        setLibrary((prev) => ({
-          ...prev,
-          photos: [...imported, ...prev.photos],
-        }));
-        const videoCount = imported.filter((i) => i.mediaType === 'video').length;
-        const imageCount = imported.length - videoCount;
-        const labelParts: string[] = [];
-        if (imageCount > 0) labelParts.push(`${imageCount} 张照片`);
-        if (videoCount > 0) labelParts.push(`${videoCount} 个视频`);
-        showToast(`已导入 ${labelParts.join('与')}，可立即整理或批量压缩`, false);
-        setTrashOpen(false);
-        setActiveTab('organize');
-        setSwipeDeckFilter(null);
-      } finally {
-        setIsImporting(false);
-        e.target.value = '';
-      }
-    },
-    [showToast],
+  const isImmersiveSubView = Boolean(
+    swipeDeckFilter || trashOpen || (activeTab === 'smart' && smartDetailCategory),
   );
 
   return (
@@ -595,25 +695,43 @@ export default function App() {
       <TopNav
         activeTab={activeTab}
         onSelectTab={handleSelectTab}
-        onTriggerImport={handleTriggerImport}
-      />
-
-      {/* Hidden local photo & video importer */}
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept="image/*,video/*"
-        multiple
-        onChange={handleFileChange}
-        className="sr-only"
-        aria-label="选择本地照片或视频文件"
+        isNativeAndroid={isNativeAndroid}
+        isScanning={isScanningGallery}
+        onRescanGallery={() => {
+          void handleScanNativeGallery();
+        }}
+        hideOnMobile={isImmersiveSubView}
       />
 
       <main className="flex-1">
-        {isImporting && (
-          <div className="max-w-7xl mx-auto px-4 md:px-8 pt-4">
-            <div className="frost-card rounded-2xl px-4 py-3 text-sm font-medium text-[#1677FF]">
-              正在本地解析导入的照片与视频分辨率、清晰度及体积…
+        {isScanningGallery && (
+          <div className="max-w-7xl mx-auto px-4 md:px-8 pt-3">
+            <div className="frost-card rounded-2xl px-4 py-3 text-xs sm:text-sm font-medium text-[#1677FF]">
+              正在扫描本机相册并生成预览缩略图…
+            </div>
+          </div>
+        )}
+
+        {isNativeAndroid && nativePermissionDenied && !isScanningGallery && (
+          <div className="max-w-7xl mx-auto px-4 md:px-8 pt-3">
+            <div className="frost-card rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-[#101828] dark:text-white">
+                  需要开启相册权限
+                </p>
+                <p className="text-xs text-[#526071] dark:text-[#9AA6B2] mt-0.5">
+                  授权后即可自动读取本机照片、视频与相簿，无需手动导入
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  void handleScanNativeGallery();
+                }}
+                className="min-h-[38px] px-3.5 py-1.5 rounded-full bg-[#1677FF] theme-primary-btn text-white text-xs font-semibold shrink-0"
+              >
+                立即授权
+              </button>
             </div>
           </div>
         )}
@@ -622,6 +740,7 @@ export default function App() {
           <TrashBinView
             trashedPhotos={trashedPhotos}
             stats={stats}
+            isNativeAndroid={isNativeAndroid}
             onBack={() => setTrashOpen(false)}
             onRestore={handleRestore}
             onEmptyTrash={handleEmptyTrash}
@@ -635,6 +754,9 @@ export default function App() {
               filter={swipeDeckFilter}
               filterTitle={deckTitle}
               stats={stats}
+              preferences={preferences}
+              savedPhotoId={lastViewedMap[currentDeckScopeKey]}
+              onRecordLastViewed={handleRecordLastViewed}
               canUndo={library.history.length > 0}
               availableAlbums={availableAlbumNames}
               folderKeptFallback={folderKeptFallback}
@@ -642,6 +764,9 @@ export default function App() {
               onContinueNext={handleOpenSwipeDeck}
               onBackToHome={() => setSwipeDeckFilter(null)}
               onDecision={handleSwipeDecision}
+              onToggleFavorite={handleToggleFavorite}
+              onBatchKeep={handleBatchKeep}
+              onBatchTrash={handleBatchTrash}
               onMoveToAlbum={handleMoveToAlbum}
               onUndo={handleUndo}
               onInspect={(photo) => setInspectedPhotoId(photo.id)}
@@ -670,18 +795,18 @@ export default function App() {
           )
         ) : activeTab === 'smart' ? (
           <SmartCleanView
-            category={smartCategory}
-            onSelectCategory={setSmartCategory}
+            detailCategory={smartDetailCategory}
+            onOpenCategory={setSmartDetailCategory}
+            onBackToHub={() => setSmartDetailCategory(null)}
             healthReport={smartHealthReport}
             similarClusters={similarClusters}
             shortClipVideos={shortClipVideos}
             blurryPhotos={blurryPhotos}
             screenshotPhotos={screenshotPhotos}
             largePhotos={largePhotos}
-            trashedCount={stats.trashedCount}
+            showGridFileSize={preferences.gridShowFileSize === 'all'}
             onBatchTrash={handleBatchTrash}
             onInspect={(photo) => setInspectedPhotoId(photo.id)}
-            onOpenTrash={() => setTrashOpen(true)}
           />
         ) : activeTab === 'compress' ? (
           <CompressView
@@ -689,6 +814,7 @@ export default function App() {
             storageBreakdown={storageBreakdown}
             stats={stats}
             defaultPreset={preferences.defaultCompressionPreset}
+            showGridFileSize={preferences.gridShowFileSize !== 'off'}
             onSetDefaultPreset={handleChangeDefaultPreset}
             onApplyCompression={(results, mode) => {
               void handleApplyCompression(results, mode);
@@ -701,23 +827,25 @@ export default function App() {
           <SettingsView
             preferences={preferences}
             stats={stats}
-            isNativeAndroid={isAndroidNativeRuntime()}
+            isNativeAndroid={isNativeAndroid}
             onChangeTheme={handleChangeTheme}
             onChangeDefaultPreset={handleChangeDefaultPreset}
+            onUpdatePreferences={handleUpdatePreferences}
             onScanNativeGallery={() => {
               void handleScanNativeGallery();
             }}
-            onTriggerImport={handleTriggerImport}
             onOpenTrash={() => setTrashOpen(true)}
             onResetDemo={handleResetDemo}
           />
         )}
       </main>
 
-      <MobileBottomBar
-        activeTab={activeTab}
-        onSelectTab={handleSelectTab}
-      />
+      {!isImmersiveSubView && (
+        <MobileBottomBar
+          activeTab={activeTab}
+          onSelectTab={handleSelectTab}
+        />
+      )}
 
       <PhotoLightbox
         photo={inspectedPhoto}
@@ -741,7 +869,9 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-full bg-[#101828]/95 dark:bg-[#F0F6FC]/95 text-white dark:text-[#0D1117] text-xs md:text-sm font-medium shadow-xl flex items-center gap-3 whitespace-nowrap backdrop-blur-md"
+          className={`fixed left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-full bg-[#101828]/95 dark:bg-[#F0F6FC]/95 text-white dark:text-[#0D1117] text-xs md:text-sm font-medium shadow-xl flex items-center gap-3 whitespace-nowrap backdrop-blur-md ${
+            isImmersiveSubView ? 'top-16' : 'bottom-20 md:bottom-6'
+          }`}
         >
           <span>{toast.message}</span>
           {toast.canUndo && library.history.length > 0 && (

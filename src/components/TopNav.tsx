@@ -1,10 +1,13 @@
-import { Infinity as InfinityIcon, Upload } from 'lucide-react';
+import { Infinity as InfinityIcon, RefreshCw } from 'lucide-react';
 import type { NavTab } from '../types/photo';
 
 interface TopNavProps {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
-  onTriggerImport: () => void;
+  isNativeAndroid?: boolean;
+  isScanning?: boolean;
+  onRescanGallery?: () => void;
+  hideOnMobile?: boolean;
 }
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string }> = [
@@ -17,18 +20,28 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string }> = [
 export function TopNav({
   activeTab,
   onSelectTab,
-  onTriggerImport,
+  isNativeAndroid = false,
+  isScanning = false,
+  onRescanGallery,
+  hideOnMobile = false,
 }: TopNavProps) {
   return (
-    <header className="sticky top-0 z-30 h-13 md:h-16 theme-header backdrop-blur-xl transition-colors">
-      <div className="max-w-7xl mx-auto h-full px-4 md:px-8 flex items-center justify-between gap-8">
+    <header
+      className={`sticky top-0 z-30 pt-safe theme-header backdrop-blur-xl transition-colors ${
+        hideOnMobile ? 'hidden md:block' : ''
+      }`}
+    >
+      <div className="max-w-7xl mx-auto h-12 md:h-16 px-4 md:px-8 flex items-center justify-between gap-6">
         {/* Zone 1: Single-line brand wordmark */}
         <button
           type="button"
           onClick={() => onSelectTab('organize')}
           className="inline-flex items-center gap-2 min-h-[40px] text-base md:text-lg font-bold tracking-tight text-[#101828] dark:text-[#F0F6FC] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1677FF] rounded-md"
         >
-          <InfinityIcon className="w-5 h-5 text-[#1677FF] theme-brand-accent transition-colors" aria-hidden="true" />
+          <InfinityIcon
+            className="w-5 h-5 text-[#1677FF] theme-brand-accent transition-colors"
+            aria-hidden="true"
+          />
           <span>永恒相册</span>
         </button>
 
@@ -63,16 +76,23 @@ export function TopNav({
           })}
         </nav>
 
-        {/* Zone 3: Single primary action */}
+        {/* Zone 3: Quiet native gallery sync button on Android only (no manual import button) */}
         <div className="flex items-center shrink-0">
-          <button
-            type="button"
-            onClick={onTriggerImport}
-            className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 md:px-4 py-1.5 md:py-2 text-xs md:text-sm font-semibold text-white bg-[#1677FF] hover:bg-[#0E64DE] theme-primary-btn active:scale-[0.98] rounded-full md:rounded-xl transition-all whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1677FF]"
-          >
-            <Upload className="w-4 h-4" aria-hidden="true" />
-            <span>导入媒体</span>
-          </button>
+          {isNativeAndroid && onRescanGallery && (
+            <button
+              type="button"
+              onClick={onRescanGallery}
+              disabled={isScanning}
+              aria-label="刷新本机相册"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 text-xs font-medium text-[#526071] dark:text-[#9AA6B2] hover:text-[#101828] dark:hover:text-white bg-black/[0.04] dark:bg-white/10 rounded-full transition-colors disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${isScanning ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              <span>{isScanning ? '同步中' : '同步相册'}</span>
+            </button>
+          )}
         </div>
       </div>
     </header>

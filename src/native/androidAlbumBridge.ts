@@ -9,6 +9,7 @@ export interface NativeMediaRecord {
   id: string;
   uri: string;
   previewUrl: string;
+  thumbUrl?: string;
   title: string;
   fileName: string;
   mediaType: MediaType;
@@ -46,6 +47,7 @@ interface EternalAlbumNativePlugin {
       preset: CompressionPreset;
     }>;
   }>;
+  triggerLightHaptic?(): Promise<void>;
 }
 
 interface CapacitorWindow extends Window {
@@ -66,8 +68,8 @@ function getNativePlugin(): EternalAlbumNativePlugin | null {
   return cap.Plugins?.EternalAlbum ?? null;
 }
 
-function toWebViewPreviewUrl(rawUri: string): string {
-  if (typeof window === 'undefined' || !rawUri) return rawUri;
+function toWebViewPreviewUrl(rawUri?: string): string {
+  if (typeof window === 'undefined' || !rawUri) return rawUri || '';
   const cap = (window as CapacitorWindow).Capacitor;
   if (cap?.convertFileSrc && (rawUri.startsWith('content://') || rawUri.startsWith('file://'))) {
     return cap.convertFileSrc(rawUri);
@@ -91,15 +93,19 @@ export function mapNativeRecordToPhotoItem(record: NativeMediaRecord): PhotoItem
     record.album.includes('截图');
 
   const mediaType: MediaType = isScreenshot ? 'screenshot' : record.mediaType;
+  const resolvedThumbUrl = record.thumbUrl ? toWebViewPreviewUrl(record.thumbUrl) : undefined;
   const resolvedPreviewUrl = toWebViewPreviewUrl(record.previewUrl);
+  const resolvedVideoUrl = mediaType === 'video' ? toWebViewPreviewUrl(record.uri) : undefined;
 
   return {
     id: `native-${record.id}`,
     title: record.title || record.fileName,
     fileName: record.fileName,
     mediaType,
-    src: resolvedPreviewUrl,
-    videoUrl: mediaType === 'video' ? resolvedPreviewUrl : undefined,
+    // Videos must use their cached JPEG thumbnail for <img> previews, while videoUrl streams the actual video
+    src: mediaType === 'video' ? (resolvedThumbUrl || undefined) : (resolvedPreviewUrl || resolvedThumbUrl),
+    thumbSrc: resolvedThumbUrl,
+    videoUrl: resolvedVideoUrl,
     takenAt: date.toISOString(),
     yearKey: year,
     monthKey,
@@ -166,4 +172,25 @@ export async function moveNativeMediaToSystemTrash(
 
   const res = await plugin.trashMediaItems({ uris });
   return { handledNatively: true, cancelled: res.cancelled };
+}
+
+/**
+ * Ultra-light bubble-like haptic tick when swiping up to delete.
+ * Uses Android PRIMITIVE_LOW_TICK / EFFECT_TICK natively and a crisp 6ms pulse fallback on mobile web.
+ */
+export function triggerLightBubbleHaptic(): void {
+  const plugin = getNativePlugin();
+  if (plugin?.triggerLightHaptic) {
+    void plugin.triggerLightHaptic().catch(() => {
+      // ignore if native haptic is unavailable
+    });
+    return;
+  }
+  if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+    try {
+      navigator.vibrate(6);
+    } catch {
+      // ignore browsers that disallow vibration
+    }
+  }
 }
