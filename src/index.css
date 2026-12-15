@@ -1,0 +1,196 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: "Plus Jakarta Sans", "Noto Sans SC", -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-body: "Noto Sans SC", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  }
+
+  /* Default: Pure White Theme (纯净雪白) */
+  html,
+  html.theme-white {
+    font-family: var(--font-body);
+    background-color: #ffffff;
+    color: #101828;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* Soft Sakura Pink Theme (浅粉樱花) */
+  html.theme-pink {
+    background-color: #fff2f6;
+    color: #2d1822;
+  }
+
+  /* Original Ice-Blue Frost Theme (浅色冰霜) */
+  html.theme-light {
+    background-color: #ecf3fa;
+    color: #101828;
+  }
+
+  /* Original Dark Mode Theme (深色暗黑) */
+  html.dark {
+    background-color: #0d1117;
+    color: #f0f6fc;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+}
+
+/* ==================== Canvas Backgrounds ==================== */
+.frost-canvas,
+.theme-white .frost-canvas {
+  background: linear-gradient(180deg, #ffffff 0%, #fafafa 50%, #f5f6f8 100%);
+}
+
+.theme-pink .frost-canvas {
+  background: linear-gradient(180deg, #ffeaf2 0%, #fff4f8 42%, #fff8fa 100%);
+}
+
+.theme-light .frost-canvas {
+  background: linear-gradient(180deg, #e7f0fa 0%, #f2f6fb 38%, #f5f7fb 100%);
+}
+
+.dark .frost-canvas {
+  background: linear-gradient(180deg, #0b1017 0%, #0d1117 45%, #10151d 100%);
+}
+
+/* ==================== Cards & Surfaces ==================== */
+.frost-card,
+.theme-white .frost-card {
+  background-color: #ffffff;
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid #eaecf0;
+  box-shadow: 0 4px 18px rgba(16, 24, 40, 0.045);
+}
+
+.theme-pink .frost-card {
+  background-color: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(251, 207, 232, 0.85);
+  box-shadow: 0 8px 26px rgba(219, 39, 119, 0.065);
+}
+
+.theme-light .frost-card {
+  background-color: rgba(255, 255, 255, 0.84);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  box-shadow: 0 8px 28px rgba(15, 35, 66, 0.05);
+}
+
+.dark .frost-card {
+  background-color: rgba(22, 27, 34, 0.88);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+}
+
+/* ==================== Theme-Aware Chrome (Header & Bottom Nav) ==================== */
+.theme-header {
+  background-color: rgba(255, 255, 255, 0.94);
+  border-bottom: 1px solid #eaecf0;
+}
+
+.theme-pink .theme-header {
+  background-color: rgba(255, 244, 248, 0.88);
+  border-bottom: 1px solid rgba(251, 207, 232, 0.85);
+}
+
+.theme-light .theme-header {
+  background-color: rgba(255, 255, 255, 0.82);
+  border-bottom: 1px solid rgba(220, 230, 242, 0.8);
+}
+
+.dark .theme-header {
+  background-color: rgba(13, 17, 23, 0.85);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.theme-bottom-bar {
+  background-color: rgba(255, 255, 255, 0.96);
+  border: 1px solid #eaecf0;
+  box-shadow: 0 8px 28px rgba(16, 24, 40, 0.09);
+}
+
+.theme-pink .theme-bottom-bar {
+  background-color: rgba(255, 250, 252, 0.93);
+  border: 1px solid rgba(251, 207, 232, 0.9);
+  box-shadow: 0 8px 28px rgba(219, 39, 119, 0.13);
+}
+
+.theme-light .theme-bottom-bar {
+  background-color: rgba(255, 255, 255, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  box-shadow: 0 8px 28px rgba(15, 35, 66, 0.12);
+}
+
+.dark .theme-bottom-bar {
+  background-color: rgba(22, 27, 34, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+}
+
+/* Sakura pink accent refinement for navigation & primary brand chrome */
+.theme-pink .theme-brand-accent {
+  color: #ec4899;
+}
+
+.theme-pink .theme-nav-active {
+  color: #db2777;
+}
+
+.theme-pink .theme-nav-underline {
+  background-color: #ec4899;
+}
+
+.theme-pink .theme-tab-active {
+  background-color: #fce7f3;
+  color: #db2777;
+}
+
+.theme-pink .theme-primary-btn {
+  background-color: #ec4899;
+}
+
+.theme-pink .theme-primary-btn:hover {
+  background-color: #db2777;
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.pb-safe {
+  padding-bottom: max(0.25rem, env(safe-area-inset-bottom));
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

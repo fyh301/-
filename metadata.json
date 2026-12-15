@@ -1,0 +1,6 @@
+{
+  "name": "雪花相册清理",
+  "description": "一款清爽顺手的相册滑卡整理与智能清理应用，支持上滑删除、相似连拍优选、模糊与截屏批量清理、按月整理及回收站安全释放空间。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

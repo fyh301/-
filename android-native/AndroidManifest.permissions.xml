@@ -1,0 +1,10 @@
+<!-- 将以下权限粘贴到 android/app/src/main/AndroidManifest.xml 的 <manifest> 节点内 -->
+<!-- Android 13+ (API 33+) 细分媒体权限 -->
+<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+<uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+<!-- Android 14+ (API 34+) 用户精选照片权限兼容 -->
+<uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
+<!-- Android 12 及以下存储权限兼容 -->
+<uses-permission
+    android:name="android.permission.READ_EXTERNAL_STORAGE"
+    android:maxSdkVersion="32" />
