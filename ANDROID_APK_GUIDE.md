@@ -29,11 +29,11 @@
 
 ```bash
 # 1) 安装依赖并构建最新网页产物 dist/
-npm install
+npm install --legacy-peer-deps
 npm run build
 
 # 2) 安装 Capacitor 7 安卓打包依赖并生成原生 android/ 工程
-npm install --no-save @capacitor/core@7 @capacitor/android@7 @capacitor/cli@7
+npm install --no-save --legacy-peer-deps @capacitor/core@7 @capacitor/android@7 @capacitor/cli@7
 npx cap add android
 
 # 3) 自动注入永恒相册原生相册插件与 Android 12-15 媒体权限
