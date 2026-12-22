@@ -92,7 +92,7 @@ export function getCompressionSizeColorClass(
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB'];
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
   let value = bytes;
   let idx = 0;
   while (value >= 1024 && idx < units.length - 1) {
@@ -669,7 +669,15 @@ export function groupByAlbum(
     .sort((a, b) => b.totalCount - a.totalCount);
 }
 
-export function computeStorageBreakdown(photos: PhotoItem[]): StorageBreakdown {
+export interface DeviceStorageOverride {
+  totalBytes: number;
+  availableBytes: number;
+}
+
+export function computeStorageBreakdown(
+  photos: PhotoItem[],
+  deviceStorage?: DeviceStorageOverride | null,
+): StorageBreakdown {
   const active = getActivePhotos(photos);
   const totalMediaBytes = active.reduce((sum, p) => sum + p.sizeBytes, 0);
 
@@ -700,8 +708,30 @@ export function computeStorageBreakdown(photos: PhotoItem[]): StorageBreakdown {
     };
   }
 
-  // Keep realistic available space for storage bar display
-  const usedDisplayBytes = Math.min(DEVICE_CAPACITY_BYTES * 0.85, totalMediaBytes + 42 * 1024 * 1024 * 1024);
+  const hasRealDeviceStorage =
+    Boolean(deviceStorage) &&
+    Number.isFinite(deviceStorage!.totalBytes) &&
+    deviceStorage!.totalBytes > 0;
+
+  if (hasRealDeviceStorage) {
+    const deviceCapacityBytes = deviceStorage!.totalBytes;
+    const availableBytes = Math.max(
+      0,
+      Math.min(deviceCapacityBytes, Number(deviceStorage!.availableBytes) || 0),
+    );
+    return {
+      deviceCapacityBytes,
+      availableBytes,
+      totalMediaBytes,
+      categories,
+    };
+  }
+
+  // Web preview fallback when real native disk metrics are unavailable
+  const usedDisplayBytes = Math.min(
+    DEVICE_CAPACITY_BYTES * 0.85,
+    totalMediaBytes + 42 * 1024 * 1024 * 1024,
+  );
   const availableBytes = Math.max(0, DEVICE_CAPACITY_BYTES - usedDisplayBytes);
 
   return {

@@ -335,18 +335,29 @@ export function CompressView({
           aria-label="储存空间分布"
           className="frost-card rounded-[28px] p-5 md:p-6 space-y-4"
         >
-          <div className="flex items-start justify-between gap-4">
-            <h2 className="text-xl md:text-2xl font-bold text-[#101828] dark:text-white">
-              储存空间
-            </h2>
-            <div className="text-right text-xs md:text-sm space-y-0.5 text-[#526071] dark:text-[#9AA6B2]">
-              <p>
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <h2 className="text-xl md:text-2xl font-bold text-[#101828] dark:text-white whitespace-nowrap">
+                储存空间
+              </h2>
+              <p
+                data-testid="compress-total-capacity"
+                className="text-xs text-[#667085] dark:text-[#9AA6B2] font-mono-num mt-0.5 whitespace-nowrap"
+              >
+                总容量 {formatBytes(storageBreakdown.deviceCapacityBytes)}
+              </p>
+            </div>
+            <div className="text-right text-xs md:text-sm space-y-0.5 text-[#526071] dark:text-[#9AA6B2] shrink-0">
+              <p className="whitespace-nowrap">
                 可用容量{' '}
-                <strong className="font-mono-num text-[#101828] dark:text-white">
+                <strong
+                  data-testid="compress-available-bytes"
+                  className="font-mono-num text-[#101828] dark:text-white"
+                >
                   {formatBytes(storageBreakdown.availableBytes)}
                 </strong>
               </p>
-              <p>
+              <p className="whitespace-nowrap">
                 相册占用{' '}
                 <strong className="font-mono-num text-[#101828] dark:text-white">
                   {formatBytes(storageBreakdown.totalMediaBytes)}
@@ -401,13 +412,13 @@ export function CompressView({
                 key={type}
                 type="button"
                 onClick={() => openCategoryList(type)}
-                className="frost-card rounded-[26px] p-3.5 md:p-4 text-left flex flex-col justify-between gap-3 group hover:border-[#1677FF]/50 transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1677FF]"
+                className="frost-card rounded-[24px] p-3 md:p-4 text-left flex flex-col justify-between gap-2.5 md:gap-3 group hover:border-[#1677FF]/50 transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1677FF] min-w-0"
               >
-                <div className="flex items-center justify-between gap-2 px-0.5">
-                  <h2 className="text-base md:text-lg font-bold text-[#101828] dark:text-white">
+                <div className="flex items-center justify-between gap-1.5 px-0.5 min-w-0">
+                  <h2 className="text-[15px] sm:text-base md:text-lg font-bold text-[#101828] dark:text-white whitespace-nowrap truncate">
                     {cat.label}
                   </h2>
-                  <span className="text-[11px] font-medium text-[#526071] dark:text-[#9AA6B2]">
+                  <span className="text-[10px] sm:text-[11px] font-medium text-[#526071] dark:text-[#9AA6B2] whitespace-nowrap shrink-0">
                     {type === 'video' ? '视频压缩' : '图片压缩'}
                   </span>
                 </div>
@@ -426,18 +437,18 @@ export function CompressView({
                   )}
 
                   {cat.maxItemBytes > 0 && (
-                    <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-black/55 backdrop-blur-xs text-white text-[11px] font-mono-num font-semibold">
+                    <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-black/55 backdrop-blur-xs text-white text-[11px] font-mono-num font-semibold whitespace-nowrap">
                       {formatBytes(cat.maxItemBytes)}
                     </span>
                   )}
                 </div>
 
-                <div className="rounded-2xl bg-white/90 dark:bg-white/6 border border-[#E6EEF6] dark:border-white/10 px-3.5 py-2.5 flex items-center justify-between gap-2">
-                  <div>
-                    <p className="text-base md:text-lg font-bold font-mono-num text-[#16A34A] leading-tight">
+                <div className="rounded-2xl bg-white/90 dark:bg-white/6 border border-[#E6EEF6] dark:border-white/10 px-2.5 sm:px-3.5 py-2 sm:py-2.5 flex items-center justify-between gap-1.5 min-w-0">
+                  <div className="min-w-0">
+                    <p className="text-[15px] sm:text-base md:text-lg font-bold font-mono-num text-[#16A34A] leading-tight whitespace-nowrap">
                       {formatBytes(cat.totalBytes)}
                     </p>
-                    <p className="text-xs text-[#526071] dark:text-[#9AA6B2] font-mono-num mt-0.5">
+                    <p className="text-xs text-[#526071] dark:text-[#9AA6B2] font-mono-num mt-0.5 whitespace-nowrap">
                       {cat.count} {unit}
                     </p>
                   </div>

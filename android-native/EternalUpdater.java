@@ -32,7 +32,7 @@ import java.util.zip.ZipInputStream;
 public final class EternalUpdater {
 
     // 每次改动 android-native/*.java 或安卓权限时递增此原生版本号
-    public static final int NATIVE_APP_VERSION = 2;
+    public static final int NATIVE_APP_VERSION = 3;
 
     private static final String PREFS_NAME = "yh_updater_prefs";
     private static final String KEY_OTA_PATH = "active_ota_path";

@@ -35,7 +35,7 @@ export type UpdateDecision =
       sizeBytes: number;
     };
 
-export const DEFAULT_NATIVE_VERSION = 2;
+export const DEFAULT_NATIVE_VERSION = 3;
 
 export function getBundledBuildInfo(): {
   updateRepo: string;

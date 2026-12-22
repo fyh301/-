@@ -14,11 +14,13 @@ import {
   applyNativeWebUpdate,
   downloadAndInstallNativeApk,
   fetchNativeUpdateManifest,
+  getNativeDeviceStorageInfo,
   getNativeUpdaterInfo,
   isAndroidNativeRuntime,
   moveNativeMediaToSystemTrash,
   requestAndStreamNativeGallery,
   rollbackNativeWebUpdate,
+  type DeviceStorageInfo,
   type UpdateDownloadProgressEvent,
 } from './native/androidAlbumBridge';
 import {
@@ -342,6 +344,7 @@ export default function App() {
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [visualAnalysisProgress, setVisualAnalysisProgress] =
     useState<VisualAnalysisProgress | null>(null);
+  const [deviceStorage, setDeviceStorage] = useState<DeviceStorageInfo | null>(null);
   const isOnline = useOnlineStatus();
   const isNativeAndroid = isAndroidNativeRuntime();
 
@@ -445,9 +448,9 @@ export default function App() {
   const storageBreakdown = useMemo(
     () =>
       activeTab === 'compress'
-        ? computeStorageBreakdown(library.photos)
-        : computeStorageBreakdown([]),
-    [activeTab, library.photos],
+        ? computeStorageBreakdown(library.photos, deviceStorage)
+        : computeStorageBreakdown([], deviceStorage),
+    [activeTab, deviceStorage, library.photos],
   );
 
   const filteredOrganizeItems = useMemo(
@@ -972,6 +975,25 @@ export default function App() {
     },
     [showToast],
   );
+
+  // Read real Android internal storage capacity & available space (e.g. 1 TB devices)
+  useEffect(() => {
+    if (!isNativeAndroid) return;
+    let cancelled = false;
+    void getNativeDeviceStorageInfo().then((info) => {
+      if (!cancelled && info) {
+        setDeviceStorage(info);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeTab,
+    isNativeAndroid,
+    library.compressedItemCount,
+    library.permanentlyDeletedCount,
+  ]);
 
   // Run real visual similarity & blur analysis automatically when entering 智能清理 on Android APK
   useEffect(() => {

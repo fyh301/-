@@ -68,6 +68,7 @@ test('formatBytes and formatDuration format storage and video lengths cleanly', 
   assert.equal(formatBytes(0), '0 B');
   assert.equal(formatBytes(1_048_576), '1.0 MB');
   assert.equal(formatBytes(1_073_741_824), '1.00 GB');
+  assert.equal(formatBytes(1_099_511_627_776), '1.00 TB');
   assert.equal(formatDuration(273), '4:33');
   assert.equal(formatDuration(51), '0:51');
 });
@@ -202,6 +203,17 @@ test('computeStorageBreakdown and groupBySizeTier separate videos and photos acc
 
   const photoTiers = groupBySizeTier(SEED_PHOTOS, 'photo');
   assert.ok(photoTiers.some((t) => t.tierKey === 'over-10m'));
+
+  // Real 1 TB Android device storage override must replace 128 GB web demo baseline
+  const oneTb = 1024 * 1024 * 1024 * 1024;
+  const free720Gb = 720 * 1024 * 1024 * 1024;
+  const realBreakdown = computeStorageBreakdown(SEED_PHOTOS, {
+    totalBytes: oneTb,
+    availableBytes: free720Gb,
+  });
+  assert.equal(realBreakdown.deviceCapacityBytes, oneTb);
+  assert.equal(realBreakdown.availableBytes, free720Gb);
+  assert.equal(formatBytes(realBreakdown.deviceCapacityBytes), '1.00 TB');
 });
 
 test('compression presets hit ~70%/80%/90% savings and only low preset reduces resolution', () => {

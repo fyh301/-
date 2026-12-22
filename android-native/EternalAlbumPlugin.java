@@ -3,6 +3,7 @@ package com.yongheng.album;
 import android.Manifest;
 import android.app.Activity;
 import android.app.PendingIntent;
+import android.app.usage.StorageStatsManager;
 import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.ContentValues;
@@ -14,9 +15,12 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
+import android.os.StatFs;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
+import android.os.storage.StorageManager;
 import android.provider.MediaStore;
 import android.util.Size;
 import android.view.HapticFeedbackConstants;
@@ -777,6 +781,40 @@ public class EternalAlbumPlugin extends Plugin {
             // Ignore devices without vibrator hardware
         }
         call.resolve();
+    }
+
+    @PluginMethod
+    public void getDeviceStorageInfo(PluginCall call) {
+        try {
+            StatFs stat = new StatFs(Environment.getDataDirectory().getPath());
+            long totalBytes = stat.getTotalBytes();
+            long availableBytes = stat.getAvailableBytes();
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                try {
+                    StorageStatsManager ssm = (StorageStatsManager) getContext().getSystemService(Context.STORAGE_STATS_SERVICE);
+                    if (ssm != null) {
+                        long reportedTotal = ssm.getTotalBytes(StorageManager.UUID_DEFAULT);
+                        long reportedFree = ssm.getFreeBytes(StorageManager.UUID_DEFAULT);
+                        if (reportedTotal > 0) {
+                            totalBytes = reportedTotal;
+                        }
+                        if (reportedFree > 0) {
+                            availableBytes = reportedFree;
+                        }
+                    }
+                } catch (Exception ignored) {
+                    // Fallback to StatFs values if OEM restricts StorageStatsManager
+                }
+            }
+
+            JSObject res = new JSObject();
+            res.put("totalBytes", totalBytes);
+            res.put("availableBytes", availableBytes);
+            call.resolve(res);
+        } catch (Exception e) {
+            call.reject("读取设备存储空间失败：" + e.getMessage());
+        }
     }
 
     @PluginMethod

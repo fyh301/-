@@ -47,6 +47,12 @@ export interface NativeUpdaterInfo {
   usingOta: boolean;
 }
 
+export interface DeviceStorageInfo {
+  totalBytes: number;
+  availableBytes: number;
+  isRealDevice: boolean;
+}
+
 interface PluginListenerHandle {
   remove(): Promise<void> | void;
 }
@@ -90,6 +96,7 @@ interface EternalAlbumNativePlugin {
     }>;
   }>;
   triggerLightHaptic?(): Promise<void>;
+  getDeviceStorageInfo?(): Promise<{ totalBytes: number; availableBytes: number }>;
   getUpdaterInfo?(): Promise<NativeUpdaterInfo>;
   fetchUpdateManifest?(options: { url: string }): Promise<{ rawJson: string }>;
   applyWebUpdate?(options: {
@@ -362,6 +369,24 @@ export function triggerLightBubbleHaptic(): void {
     } catch {
       // ignore browsers that disallow vibration
     }
+  }
+}
+
+export async function getNativeDeviceStorageInfo(): Promise<DeviceStorageInfo | null> {
+  const plugin = getNativePlugin();
+  if (!plugin?.getDeviceStorageInfo) return null;
+  try {
+    const res = await plugin.getDeviceStorageInfo();
+    const totalBytes = Number(res?.totalBytes) || 0;
+    const availableBytes = Number(res?.availableBytes) || 0;
+    if (totalBytes <= 0) return null;
+    return {
+      totalBytes,
+      availableBytes: Math.max(0, Math.min(totalBytes, availableBytes)),
+      isRealDevice: true,
+    };
+  } catch {
+    return null;
   }
 }
 
