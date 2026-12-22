@@ -4,6 +4,7 @@ import {
   Check,
   ChevronRight,
   CircleDot,
+  CloudDownload,
   Flower2,
   Grid3x3,
   Hand,
@@ -26,6 +27,7 @@ import type {
   OrganizeStartPosition,
   ThemeMode,
 } from '../types/photo';
+import type { LocalVersionInfo } from '../utils/updateEngine';
 import { triggerLightBubbleHaptic } from '../native/androidAlbumBridge';
 import { COMPRESSION_PRESET_META, formatBytes } from '../utils/photoEngine';
 import { PWAInstallCard } from './PWAInstallCard';
@@ -34,9 +36,16 @@ interface SettingsViewProps {
   preferences: AppPreferences;
   stats: CleanupStats;
   isNativeAndroid: boolean;
+  localVersion: LocalVersionInfo;
+  updateSource: string;
+  isCheckingUpdate: boolean;
+  lastCheckedLabel: string | null;
   onChangeTheme: (theme: ThemeMode) => void;
   onChangeDefaultPreset: (preset: CompressionPreset) => void;
   onUpdatePreferences: (patch: Partial<AppPreferences>) => void;
+  onUpdateSourceChange: (value: string) => void;
+  onCheckUpdates: () => void;
+  onRollbackOta: () => void;
   onScanNativeGallery: () => void;
   onOpenTrash: () => void;
   onResetDemo: () => void;
@@ -67,14 +76,23 @@ export function SettingsView({
   preferences,
   stats,
   isNativeAndroid,
+  localVersion,
+  updateSource,
+  isCheckingUpdate,
+  lastCheckedLabel,
   onChangeTheme,
   onChangeDefaultPreset,
   onUpdatePreferences,
+  onUpdateSourceChange,
+  onCheckUpdates,
+  onRollbackOta,
   onScanNativeGallery,
   onOpenTrash,
   onResetDemo,
 }: SettingsViewProps) {
   const [openPicker, setOpenPicker] = useState<PickerKey>(null);
+  const [editingSource, setEditingSource] = useState(false);
+  const [sourceDraft, setSourceDraft] = useState(updateSource);
 
   const totalSavedBytes =
     stats.permanentlyFreedBytes + stats.totalCompressedSavedBytes;
@@ -480,6 +498,117 @@ export function SettingsView({
               </button>
             );
           })}
+        </div>
+      </section>
+
+      {/* Version & Online Update (Scheme A OTA + Scheme B APK Overlay) */}
+      <section
+        data-testid="settings-update-card"
+        className="frost-card rounded-3xl p-5 md:p-6 space-y-4"
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-2xl bg-[#E8F2FF] dark:bg-[#1677FF]/20 text-[#1677FF] flex items-center justify-center shrink-0">
+              <CloudDownload className="w-5 h-5" aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-base font-bold text-[#101828] dark:text-[#F0F6FC]">
+                版本与在线更新
+              </h2>
+              <p
+                data-testid="settings-version-summary"
+                className="text-xs text-[#526071] dark:text-[#9AA6B2] mt-0.5 font-mono-num"
+              >
+                当前 v{localVersion.versionName} · 原生 v{localVersion.nativeVersion}
+                {localVersion.usingOta ? ' · 热更新已生效' : ''}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            data-testid="settings-toggle-source-btn"
+            onClick={() => {
+              setSourceDraft(updateSource);
+              setEditingSource((prev) => !prev);
+            }}
+            className="text-xs font-medium text-[#1677FF] hover:underline shrink-0 py-1"
+          >
+            {editingSource ? '收起' : '更新源'}
+          </button>
+        </div>
+
+        <p className="text-xs text-[#526071] dark:text-[#9AA6B2] leading-relaxed">
+          支持界面与功能在线热更新（仅几百 KB，免重装 APK）；涉及安卓底层升级时可一键下载覆盖安装，整理进度不会丢失。
+          {lastCheckedLabel ? `（上次检查：${lastCheckedLabel}）` : ''}
+        </p>
+
+        {editingSource && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              onUpdateSourceChange(sourceDraft.trim());
+              setEditingSource(false);
+            }}
+            className="rounded-2xl bg-black/[0.03] dark:bg-white/[0.05] p-3 space-y-2"
+          >
+            <label
+              htmlFor="update-source-input"
+              className="block text-[11px] font-semibold text-[#475467] dark:text-[#9AA6B2]"
+            >
+              GitHub 仓库（如 owner/repo）或自定义 version.json 链接
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                id="update-source-input"
+                data-testid="settings-update-source-input"
+                type="text"
+                value={sourceDraft}
+                onChange={(e) => setSourceDraft(e.target.value)}
+                placeholder="例如：yourname/eternal-album"
+                className="flex-1 min-w-0 h-9 px-3 rounded-xl bg-white dark:bg-[#0D1117] border border-[#DCE6F2] dark:border-white/15 text-xs text-[#101828] dark:text-white focus:outline-none focus:border-[#1677FF]"
+              />
+              <button
+                type="submit"
+                data-testid="settings-save-source-btn"
+                className="h-9 px-3.5 rounded-xl bg-[#1677FF] theme-primary-btn text-white text-xs font-semibold shrink-0"
+              >
+                保存
+              </button>
+            </div>
+          </form>
+        )}
+
+        <div
+          className={`grid grid-cols-1 gap-2.5 ${
+            localVersion.usingOta ? 'sm:grid-cols-2' : ''
+          }`}
+        >
+          <button
+            type="button"
+            data-testid="settings-check-update-btn"
+            disabled={isCheckingUpdate}
+            onClick={onCheckUpdates}
+            className="min-h-[46px] px-4 py-2.5 rounded-2xl bg-[#1677FF] hover:bg-[#0E64DE] disabled:opacity-60 theme-primary-btn text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+          >
+            <RefreshCw
+              className={`w-4 h-4 ${isCheckingUpdate ? 'animate-spin' : ''}`}
+              aria-hidden="true"
+            />
+            <span>{isCheckingUpdate ? '正在检查新版本…' : '检查在线更新'}</span>
+          </button>
+
+          {localVersion.usingOta && (
+            <button
+              type="button"
+              data-testid="settings-rollback-ota-btn"
+              onClick={onRollbackOta}
+              className="min-h-[46px] px-4 py-2.5 rounded-2xl border border-[#DCE6F2] dark:border-white/15 bg-white/70 dark:bg-white/5 hover:bg-white dark:hover:bg-white/10 text-[#344054] dark:text-[#D0D7DE] text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+            >
+              <RotateCcw className="w-4 h-4" aria-hidden="true" />
+              <span>回退内置稳定版</span>
+            </button>
+          )}
         </div>
       </section>
 

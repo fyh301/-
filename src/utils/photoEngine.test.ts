@@ -8,6 +8,11 @@ import {
   mergeStreamingBatch,
 } from './nativeStateOverlay.ts';
 import {
+  evaluateUpdateDecision,
+  parseUpdateManifest,
+  resolveManifestUrl,
+} from './updateEngine.ts';
+import {
   applyCompressionResults,
   applySwipeDecision,
   batchKeepPhotos,
@@ -438,4 +443,70 @@ test('nativeStateOverlay handles 10,500 streamed native photos with compact pers
   assert.equal(Object.keys(extracted.items).length, 4);
   assert.ok(JSON.stringify(extracted).length < 512);
 });
+
+test('updateEngine resolves GitHub release URLs, validates HTTPS manifests, and distinguishes OTA vs APK updates', () => {
+  assert.equal(
+    resolveManifestUrl('alice/eternal-album'),
+    'https://github.com/alice/eternal-album/releases/latest/download/version.json',
+  );
+  assert.equal(
+    resolveManifestUrl('https://mirror.example.com/yh/version.json'),
+    'https://mirror.example.com/yh/version.json',
+  );
+  assert.equal(resolveManifestUrl('http://insecure.example.com/version.json'), '');
+
+  // Reject insecure http:// bundle URLs
+  assert.equal(
+    parseUpdateManifest(
+      JSON.stringify({
+        webVersion: 12,
+        nativeVersion: 2,
+        webBundleUrl: 'http://evil.example.com/web-bundle.zip',
+        apkUrl: 'https://github.com/alice/eternal-album/releases/latest/download/yongheng-album.apk',
+      }),
+    ),
+    null,
+  );
+
+  const manifest = parseUpdateManifest(
+    JSON.stringify({
+      appId: 'com.yongheng.album',
+      versionName: '1.2.15',
+      webVersion: 15,
+      nativeVersion: 2,
+      signedRelease: true,
+      webBundleUrl: 'https://github.com/alice/eternal-album/releases/latest/download/web-bundle.zip',
+      webBundleSizeBytes: 312_000,
+      apkUrl: 'https://github.com/alice/eternal-album/releases/latest/download/yongheng-album.apk',
+      apkSizeBytes: 21_500_000,
+      releaseNotes: '优化万张相册流畅度与视频自动播放',
+      publishedAt: '2026-12-21T19:00:00.000Z',
+    }),
+  );
+  assert.ok(manifest);
+
+  // Same nativeVersion (2), newer webVersion (15 > 10) -> Scheme A OTA hot update
+  const otaDecision = evaluateUpdateDecision(
+    { versionName: '1.2.10', webVersion: 10, nativeVersion: 2, usingOta: false },
+    manifest,
+  );
+  assert.equal(otaDecision.kind, 'ota');
+  assert.equal(otaDecision.sizeBytes, 312_000);
+
+  // Same webVersion (15) & nativeVersion (2) -> Up to date
+  const latestDecision = evaluateUpdateDecision(
+    { versionName: '1.2.15', webVersion: 15, nativeVersion: 2, usingOta: true },
+    manifest,
+  );
+  assert.equal(latestDecision.kind, 'up_to_date');
+
+  // Higher remote nativeVersion (3 > 2) -> Scheme B APK overlay install
+  const apkDecision = evaluateUpdateDecision(
+    { versionName: '1.2.15', webVersion: 15, nativeVersion: 2, usingOta: false },
+    { ...manifest, nativeVersion: 3, versionName: '1.3.16', webVersion: 16 },
+  );
+  assert.equal(apkDecision.kind, 'apk');
+  assert.equal(apkDecision.sizeBytes, 21_500_000);
+});
+
 

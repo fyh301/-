@@ -779,6 +779,95 @@ public class EternalAlbumPlugin extends Plugin {
         call.resolve();
     }
 
+    @PluginMethod
+    public void getUpdaterInfo(PluginCall call) {
+        call.resolve(EternalUpdater.getUpdaterInfo(getContext()));
+    }
+
+    @PluginMethod
+    public void fetchUpdateManifest(PluginCall call) {
+        final String url = call.getString("url", "");
+        if (url == null || url.trim().isEmpty()) {
+            call.reject("Missing manifest url");
+            return;
+        }
+        new Thread(() -> {
+            try {
+                String json = EternalUpdater.fetchManifestJson(url.trim());
+                call.resolve(new JSObject().put("rawJson", json));
+            } catch (Exception e) {
+                call.reject("获取更新清单失败：" + e.getMessage());
+            }
+        }).start();
+    }
+
+    @PluginMethod
+    public void applyWebUpdate(PluginCall call) {
+        final String zipUrl = call.getString("url", "");
+        final int targetWebVersion = call.getInt("webVersion", 0);
+        if (zipUrl == null || zipUrl.trim().isEmpty() || targetWebVersion <= 0) {
+            call.reject("Invalid OTA update parameters");
+            return;
+        }
+        new Thread(() -> {
+            try {
+                JSObject res = EternalUpdater.downloadAndApplyOta(
+                    getContext(),
+                    getActivity(),
+                    getBridge(),
+                    zipUrl.trim(),
+                    targetWebVersion,
+                    (percent, downloaded, total) -> {
+                        JSObject progress = new JSObject();
+                        progress.put("kind", "ota");
+                        progress.put("percent", percent);
+                        progress.put("downloadedBytes", downloaded);
+                        progress.put("totalBytes", total);
+                        notifyListeners("updateDownloadProgress", progress);
+                    }
+                );
+                call.resolve(res);
+            } catch (Exception e) {
+                call.reject("前端热更新失败：" + e.getMessage());
+            }
+        }).start();
+    }
+
+    @PluginMethod
+    public void rollbackWebUpdate(PluginCall call) {
+        EternalUpdater.rollbackToBundled(getContext(), getActivity());
+        call.resolve(new JSObject().put("rolledBack", true));
+    }
+
+    @PluginMethod
+    public void downloadAndInstallApk(PluginCall call) {
+        final String apkUrl = call.getString("url", "");
+        if (apkUrl == null || apkUrl.trim().isEmpty()) {
+            call.reject("Missing APK url");
+            return;
+        }
+        new Thread(() -> {
+            try {
+                JSObject res = EternalUpdater.downloadAndInstallApk(
+                    getContext(),
+                    getActivity(),
+                    apkUrl.trim(),
+                    (percent, downloaded, total) -> {
+                        JSObject progress = new JSObject();
+                        progress.put("kind", "apk");
+                        progress.put("percent", percent);
+                        progress.put("downloadedBytes", downloaded);
+                        progress.put("totalBytes", total);
+                        notifyListeners("updateDownloadProgress", progress);
+                    }
+                );
+                call.resolve(res);
+            } catch (Exception e) {
+                call.reject("安装包下载失败：" + e.getMessage());
+            }
+        }).start();
+    }
+
     private String stripExtension(String fileName) {
         int dot = fileName.lastIndexOf('.');
         return dot > 0 ? fileName.substring(0, dot) : fileName;

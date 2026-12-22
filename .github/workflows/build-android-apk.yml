@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build Android APK & OTA Release
 
 on:
   push:
@@ -8,11 +8,11 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-apk:
-    name: 编译永恒相册 Android APK
+    name: 编译永恒相册 Android APK 与在线更新包
     runs-on: ubuntu-latest
 
     steps:
@@ -30,34 +30,150 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: 安装依赖并构建前端产物
+      - name: 读取原生版本号与构建参数
+        id: meta
+        run: |
+          NATIVE_VER=$(grep -oE 'NATIVE_APP_VERSION\s*=\s*[0-9]+' android-native/EternalUpdater.java | grep -oE '[0-9]+' | head -n 1)
+          NATIVE_VER=${NATIVE_VER:-2}
+          WEB_VER=${{ github.run_number }}
+          VERSION_NAME="1.${NATIVE_VER}.${WEB_VER}"
+          VERSION_CODE=$((NATIVE_VER * 10000 + WEB_VER))
+          echo "native_version=${NATIVE_VER}" >> "$GITHUB_OUTPUT"
+          echo "web_version=${WEB_VER}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "Resolved Native=${NATIVE_VER}, Web=${WEB_VER}, Version=${VERSION_NAME} (${VERSION_CODE})"
+
+      - name: 安装依赖并构建前端产物（自动注入在线更新仓库信息）
+        env:
+          VITE_UPDATE_REPO: ${{ github.repository }}
+          VITE_WEB_VERSION: ${{ steps.meta.outputs.web_version }}
+          VITE_NATIVE_VERSION: ${{ steps.meta.outputs.native_version }}
+          VITE_APP_VERSION_NAME: ${{ steps.meta.outputs.version_name }}
         run: |
           npm install --legacy-peer-deps
           npm run build
 
-      - name: 初始化 Capacitor 7 安卓原生工程
+      - name: 打包前端热更新压缩包 (web-bundle.zip)
+        run: |
+          mkdir -p dist-release
+          (cd dist && zip -r -9 ../dist-release/web-bundle.zip .)
+          ls -lh dist-release/web-bundle.zip
+
+      - name: 初始化 Capacitor 7 安卓原生工程与固定签名
+        id: signing
+        env:
+          ANDROID_VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          ANDROID_VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           npm install --no-save --legacy-peer-deps @capacitor/core@7 @capacitor/android@7 @capacitor/cli@7
           rm -rf android
           npx cap add android
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n\t ' | base64 -d > android/app/yongheng-release.keystore
+            echo "signed_release=true" >> "$GITHUB_OUTPUT"
+            echo "已启用固定正式签名（支持直接覆盖安装，不丢数据）"
+          else
+            echo "signed_release=false" >> "$GITHUB_OUTPUT"
+            echo "未检测到固定签名 Secrets，本次将编译测试版 Debug APK"
+          fi
           node scripts/setup-android.mjs
           npx cap sync android
 
+      - name: 编译正式签名 APK (assembleRelease)
+        if: steps.signing.outputs.signed_release == 'true'
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
       - name: 编译测试版 APK (assembleDebug)
+        if: steps.signing.outputs.signed_release != 'true'
         working-directory: android
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
-      - name: 整理 APK 输出文件
+      - name: 生成版本清单 version.json 与安装包产物
+        env:
+          UPDATE_REPO: ${{ github.repository }}
+          WEB_VER: ${{ steps.meta.outputs.web_version }}
+          NATIVE_VER: ${{ steps.meta.outputs.native_version }}
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          SIGNED_RELEASE: ${{ steps.signing.outputs.signed_release }}
         run: |
-          mkdir -p dist-apk
-          cp android/app/build/outputs/apk/debug/app-debug.apk dist-apk/yongheng-album-debug.apk
-          ls -lh dist-apk/yongheng-album-debug.apk
+          if [ "$SIGNED_RELEASE" = "true" ]; then
+            cp android/app/build/outputs/apk/release/app-release.apk dist-release/yongheng-album.apk
+          else
+            cp android/app/build/outputs/apk/debug/app-debug.apk dist-release/yongheng-album.apk
+          fi
+          cp dist-release/yongheng-album.apk dist-release/yongheng-album-debug.apk
+          COMMIT_MSG=$(git log -1 --pretty=%s | tr '\n' ' ')
+          echo "$COMMIT_MSG" > dist-release/release-notes.txt
+          node -e '
+            const fs = require("node:fs");
+            const repo = process.env.UPDATE_REPO;
+            const webVersion = Number(process.env.WEB_VER);
+            const nativeVersion = Number(process.env.NATIVE_VER);
+            const versionName = process.env.VERSION_NAME;
+            const signedRelease = process.env.SIGNED_RELEASE === "true";
+            const webBundleSizeBytes = fs.statSync("dist-release/web-bundle.zip").size;
+            const apkSizeBytes = fs.statSync("dist-release/yongheng-album.apk").size;
+            const releaseNotes = fs.readFileSync("dist-release/release-notes.txt", "utf8").trim() || "常规功能优化与体验提升";
+            const base = `https://github.com/${repo}/releases/latest/download`;
+            const manifest = {
+              appId: "com.yongheng.album",
+              versionName,
+              webVersion,
+              nativeVersion,
+              signedRelease,
+              webBundleUrl: `${base}/web-bundle.zip`,
+              webBundleSizeBytes,
+              apkUrl: `${base}/yongheng-album.apk`,
+              apkSizeBytes,
+              releaseNotes,
+              publishedAt: new Date().toISOString(),
+            };
+            fs.writeFileSync("dist-release/version.json", JSON.stringify(manifest, null, 2));
+            console.log("Generated version.json:", JSON.stringify(manifest, null, 2));
+          '
+          ls -lh dist-release/
 
-      - name: 上传可下载的 APK 安装包
+      - name: 发布 GitHub Release（供 App 内自动检测热更新与一键覆盖安装）
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: v${{ steps.meta.outputs.version_name }}
+        run: |
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" \
+              dist-release/version.json \
+              dist-release/web-bundle.zip \
+              dist-release/yongheng-album.apk \
+              --clobber
+          else
+            gh release create "$TAG_NAME" \
+              dist-release/version.json \
+              dist-release/web-bundle.zip \
+              dist-release/yongheng-album.apk \
+              --title "永恒相册 ${TAG_NAME}" \
+              --notes-file dist-release/release-notes.txt \
+              --latest
+          fi
+
+      - name: 上传可下载的 APK 与更新包产物 (Artifact)
         uses: actions/upload-artifact@v4
         with:
           name: yongheng-album-apk
-          path: dist-apk/yongheng-album-debug.apk
+          path: |
+            dist-release/yongheng-album.apk
+            dist-release/web-bundle.zip
+            dist-release/version.json
           retention-days: 30

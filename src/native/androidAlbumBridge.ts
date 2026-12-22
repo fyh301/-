@@ -33,6 +33,19 @@ export interface NativeScanBatchEvent {
   done: boolean;
 }
 
+export interface UpdateDownloadProgressEvent {
+  kind: 'ota' | 'apk';
+  percent: number;
+  downloadedBytes: number;
+  totalBytes: number;
+}
+
+export interface NativeUpdaterInfo {
+  nativeVersion: number;
+  activeOtaWebVersion: number;
+  usingOta: boolean;
+}
+
 interface PluginListenerHandle {
   remove(): Promise<void> | void;
 }
@@ -51,8 +64,9 @@ interface EternalAlbumNativePlugin {
     cancelled?: boolean;
   }>;
   addListener?(
-    eventName: 'mediaScanBatch',
-    listenerFunc: (event: NativeScanBatchEvent) => void,
+    eventName: 'mediaScanBatch' | 'updateDownloadProgress',
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    listenerFunc: (event: any) => void,
   ): Promise<PluginListenerHandle> | PluginListenerHandle;
   scanDeviceMedia(options?: {
     limit?: number;
@@ -75,6 +89,18 @@ interface EternalAlbumNativePlugin {
     }>;
   }>;
   triggerLightHaptic?(): Promise<void>;
+  getUpdaterInfo?(): Promise<NativeUpdaterInfo>;
+  fetchUpdateManifest?(options: { url: string }): Promise<{ rawJson: string }>;
+  applyWebUpdate?(options: {
+    url: string;
+    webVersion: number;
+  }): Promise<{ applied: boolean; webVersion: number; path: string }>;
+  rollbackWebUpdate?(): Promise<{ rolledBack: boolean }>;
+  downloadAndInstallApk?(options: { url: string }): Promise<{
+    started: boolean;
+    needsInstallPermission?: boolean;
+    fileSizeBytes?: number;
+  }>;
 }
 
 interface CapacitorWindow extends Window {
@@ -335,3 +361,103 @@ export function triggerLightBubbleHaptic(): void {
     }
   }
 }
+
+export async function getNativeUpdaterInfo(): Promise<NativeUpdaterInfo | null> {
+  const plugin = getNativePlugin();
+  if (!plugin?.getUpdaterInfo) return null;
+  try {
+    return await plugin.getUpdaterInfo();
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchNativeUpdateManifest(url: string): Promise<string> {
+  const plugin = getNativePlugin();
+  if (plugin?.fetchUpdateManifest) {
+    const res = await plugin.fetchUpdateManifest({ url });
+    return res.rawJson;
+  }
+  const resp = await fetch(url, { cache: 'no-store' });
+  if (!resp.ok) {
+    throw new Error(`HTTP ${resp.status}`);
+  }
+  return await resp.text();
+}
+
+export async function applyNativeWebUpdate(
+  url: string,
+  webVersion: number,
+  onProgress?: (event: UpdateDownloadProgressEvent) => void,
+): Promise<{ applied: boolean; webVersion: number; path: string }> {
+  const plugin = getNativePlugin();
+  if (!plugin?.applyWebUpdate) {
+    throw new Error('仅支持在安卓 APK 中应用在线热更新');
+  }
+
+  let handle: PluginListenerHandle | undefined;
+  if (onProgress && typeof plugin.addListener === 'function') {
+    handle = await plugin.addListener(
+      'updateDownloadProgress',
+      (evt: UpdateDownloadProgressEvent) => {
+        if (evt && evt.kind === 'ota') {
+          onProgress(evt);
+        }
+      },
+    );
+  }
+
+  try {
+    return await plugin.applyWebUpdate({ url, webVersion });
+  } finally {
+    try {
+      await handle?.remove();
+    } catch {
+      // ignore cleanup error
+    }
+  }
+}
+
+export async function rollbackNativeWebUpdate(): Promise<boolean> {
+  const plugin = getNativePlugin();
+  if (!plugin?.rollbackWebUpdate) return false;
+  const res = await plugin.rollbackWebUpdate();
+  return Boolean(res.rolledBack);
+}
+
+export async function downloadAndInstallNativeApk(
+  url: string,
+  onProgress?: (event: UpdateDownloadProgressEvent) => void,
+): Promise<{
+  started: boolean;
+  needsInstallPermission?: boolean;
+  fileSizeBytes?: number;
+}> {
+  const plugin = getNativePlugin();
+  if (!plugin?.downloadAndInstallApk) {
+    throw new Error('仅支持在安卓 APK 中直接覆盖安装');
+  }
+
+  let handle: PluginListenerHandle | undefined;
+  if (onProgress && typeof plugin.addListener === 'function') {
+    handle = await plugin.addListener(
+      'updateDownloadProgress',
+      (evt: UpdateDownloadProgressEvent) => {
+        if (evt && evt.kind === 'apk') {
+          onProgress(evt);
+        }
+      },
+    );
+  }
+
+  try {
+    return await plugin.downloadAndInstallApk({ url });
+  } finally {
+    try {
+      await handle?.remove();
+    } catch {
+      // ignore cleanup error
+    }
+  }
+}
+

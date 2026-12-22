@@ -17,6 +17,8 @@ import com.getcapacitor.BridgeWebViewClient;
 public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        // 启动前校验热更新完整性；若安装了新版 APK 自动清理旧热更，永不白屏
+        EternalUpdater.sanitizeOtaBeforeBridgeInit(this);
         registerPlugin(EternalAlbumPlugin.class);
         super.onCreate(savedInstanceState);
 

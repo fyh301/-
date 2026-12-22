@@ -8,11 +8,18 @@ import { SmartCleanView } from './components/SmartCleanView';
 import { SwipeDeckView } from './components/SwipeDeckView';
 import { TopNav } from './components/TopNav';
 import { TrashBinView } from './components/TrashBinView';
+import { UpdatePromptModal } from './components/UpdatePromptModal';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import {
+  applyNativeWebUpdate,
+  downloadAndInstallNativeApk,
+  fetchNativeUpdateManifest,
+  getNativeUpdaterInfo,
   isAndroidNativeRuntime,
   moveNativeMediaToSystemTrash,
   requestAndStreamNativeGallery,
+  rollbackNativeWebUpdate,
+  type UpdateDownloadProgressEvent,
 } from './native/androidAlbumBridge';
 import {
   EMPTY_NATIVE_OVERLAY,
@@ -20,6 +27,14 @@ import {
   mergeStreamingBatch,
   type NativeReviewOverlay,
 } from './utils/nativeStateOverlay';
+import {
+  evaluateUpdateDecision,
+  getBundledBuildInfo,
+  parseUpdateManifest,
+  resolveManifestUrl,
+  type LocalVersionInfo,
+  type UpdateDecision,
+} from './utils/updateEngine';
 import { SEED_PHOTOS } from './data/seedPhotos';
 import type {
   AppPreferences,
@@ -69,6 +84,17 @@ const STORAGE_KEY = 'eternal_album_library_v4';
 const NATIVE_OVERLAY_KEY = 'eternal_album_native_overlay_v1';
 const PREFS_KEY = 'eternal_album_prefs_v2';
 const LAST_VIEWED_KEY = 'eternal_album_last_viewed_v1';
+const UPDATE_SOURCE_KEY = 'eternal_album_update_source_v1';
+
+function loadInitialUpdateSource(): string {
+  try {
+    const saved = window.localStorage.getItem(UPDATE_SOURCE_KEY);
+    if (saved && saved.trim()) return saved.trim();
+  } catch {
+    // ignore
+  }
+  return getBundledBuildInfo().updateRepo;
+}
 
 interface ToastState {
   message: string;
@@ -264,10 +290,30 @@ export default function App() {
   const [customAlbums, setCustomAlbums] = useState<string[]>([]);
   const [lastViewedMap, setLastViewedMap] =
     useState<Record<string, string>>(loadLastViewedMap);
+  const [localVersion, setLocalVersion] = useState<LocalVersionInfo>(() => {
+    const info = getBundledBuildInfo();
+    return {
+      versionName: info.versionName,
+      webVersion: info.webVersion,
+      nativeVersion: info.nativeVersion,
+      usingOta: false,
+    };
+  });
+  const [updateSource, setUpdateSource] = useState<string>(loadInitialUpdateSource);
+  const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
+  const [lastCheckedLabel, setLastCheckedLabel] = useState<string | null>(null);
+  const [pendingUpdate, setPendingUpdate] = useState<
+    Extract<UpdateDecision, { kind: 'ota' | 'apk' }> | null
+  >(null);
+  const [isApplyingUpdate, setIsApplyingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] =
+    useState<UpdateDownloadProgressEvent | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
   const isOnline = useOnlineStatus();
   const isNativeAndroid = isAndroidNativeRuntime();
 
   const autoScannedRef = useRef(false);
+  const autoCheckedUpdateRef = useRef(false);
   const toastTimerRef = useRef<number | null>(null);
   const nativeOverlayRef = useRef<NativeReviewOverlay>(
     isNativeAndroid ? loadNativeOverlay() : EMPTY_NATIVE_OVERLAY,
@@ -726,6 +772,181 @@ export default function App() {
     void handleScanNativeGallery();
   }, [handleScanNativeGallery, isNativeAndroid]);
 
+  // Sync native updater version status (nativeVersion + active OTA webVersion) on Android startup
+  useEffect(() => {
+    if (!isNativeAndroid) return;
+    let cancelled = false;
+    void getNativeUpdaterInfo().then((nativeInfo) => {
+      if (cancelled || !nativeInfo) return;
+      setLocalVersion((prev) => {
+        const effectiveWeb = Math.max(prev.webVersion, nativeInfo.activeOtaWebVersion || 0);
+        const effectiveNative = nativeInfo.nativeVersion || prev.nativeVersion;
+        return {
+          versionName: nativeInfo.usingOta
+            ? `1.${effectiveNative}.${effectiveWeb}`
+            : prev.versionName,
+          webVersion: effectiveWeb,
+          nativeVersion: effectiveNative,
+          usingOta: Boolean(nativeInfo.usingOta),
+        };
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isNativeAndroid]);
+
+  const handleUpdateSourceChange = useCallback(
+    (nextSource: string) => {
+      const cleaned = nextSource.trim();
+      setUpdateSource(cleaned);
+      try {
+        if (cleaned) {
+          window.localStorage.setItem(UPDATE_SOURCE_KEY, cleaned);
+        } else {
+          window.localStorage.removeItem(UPDATE_SOURCE_KEY);
+        }
+      } catch {
+        // ignore storage errors
+      }
+      showToast(cleaned ? '已更新在线更新源地址' : '已恢复默认更新源', false);
+    },
+    [showToast],
+  );
+
+  const handleCheckForUpdates = useCallback(
+    async (options?: { silent?: boolean }) => {
+      const silent = Boolean(options?.silent);
+      const manifestUrl = resolveManifestUrl(updateSource);
+      if (!manifestUrl) {
+        if (!silent) {
+          showToast('请先点击右上角「更新源」填入 GitHub 仓库（如 owner/repo）', false);
+        }
+        return;
+      }
+
+      setIsCheckingUpdate(true);
+      setUpdateError(null);
+      try {
+        const rawJson = await fetchNativeUpdateManifest(manifestUrl);
+        const manifest = parseUpdateManifest(rawJson);
+        if (!manifest) {
+          if (!silent) {
+            showToast('更新清单格式无效，请确认 GitHub Release 已发布', false);
+          }
+          return;
+        }
+
+        const now = new Date();
+        const hh = String(now.getHours()).padStart(2, '0');
+        const mm = String(now.getMinutes()).padStart(2, '0');
+        setLastCheckedLabel(`${hh}:${mm}`);
+
+        const decision = evaluateUpdateDecision(localVersion, manifest);
+        if (decision.kind === 'up_to_date') {
+          if (!silent) {
+            showToast(`当前已是最新版本 v${localVersion.versionName}`, false);
+          }
+          return;
+        }
+        setPendingUpdate(decision);
+      } catch (err) {
+        if (!silent) {
+          const msg = err instanceof Error ? err.message : '网络异常';
+          showToast(`检查更新失败：${msg}`, false);
+        }
+      } finally {
+        setIsCheckingUpdate(false);
+      }
+    },
+    [localVersion, showToast, updateSource],
+  );
+
+  // Silent startup update check on Android APK (3s after launch, once per session)
+  useEffect(() => {
+    if (!isNativeAndroid || autoCheckedUpdateRef.current) return;
+    if (!resolveManifestUrl(updateSource)) return;
+    autoCheckedUpdateRef.current = true;
+    const timer = window.setTimeout(() => {
+      void handleCheckForUpdates({ silent: true });
+    }, 3000);
+    return () => window.clearTimeout(timer);
+  }, [handleCheckForUpdates, isNativeAndroid, updateSource]);
+
+  const handleApplyPendingUpdate = useCallback(async () => {
+    if (!pendingUpdate || isApplyingUpdate) return;
+    if (!isNativeAndroid) {
+      showToast(
+        `已在 GitHub Release 检测到 v${pendingUpdate.manifest.versionName}，安装安卓 APK 后可一键自动更新`,
+        false,
+      );
+      setPendingUpdate(null);
+      return;
+    }
+
+    setIsApplyingUpdate(true);
+    setUpdateError(null);
+    setUpdateProgress({
+      kind: pendingUpdate.kind,
+      percent: 0,
+      downloadedBytes: 0,
+      totalBytes: pendingUpdate.sizeBytes,
+    });
+
+    try {
+      if (pendingUpdate.kind === 'ota') {
+        await applyNativeWebUpdate(
+          pendingUpdate.manifest.webBundleUrl,
+          pendingUpdate.manifest.webVersion,
+          (evt) => setUpdateProgress(evt),
+        );
+        setLocalVersion((prev) => ({
+          ...prev,
+          versionName: pendingUpdate.manifest.versionName,
+          webVersion: pendingUpdate.manifest.webVersion,
+          usingOta: true,
+        }));
+        setPendingUpdate(null);
+        showToast(`已在线更新至 v${pendingUpdate.manifest.versionName}`, false);
+      } else {
+        const res = await downloadAndInstallNativeApk(
+          pendingUpdate.manifest.apkUrl,
+          (evt) => setUpdateProgress(evt),
+        );
+        if (res.needsInstallPermission) {
+          setUpdateError('请在弹出的系统设置中允许「永恒相册」安装应用，然后再次点击覆盖安装');
+        } else if (res.started) {
+          setPendingUpdate(null);
+          showToast('已拉起系统安装器，请确认覆盖安装新版', false);
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '更新下载失败，请稍后重试';
+      setUpdateError(msg);
+    } finally {
+      setIsApplyingUpdate(false);
+    }
+  }, [isApplyingUpdate, isNativeAndroid, pendingUpdate, showToast]);
+
+  const handleRollbackOta = useCallback(async () => {
+    if (!isNativeAndroid) return;
+    try {
+      await rollbackNativeWebUpdate();
+      setLocalVersion((prev) => {
+        const bundled = getBundledBuildInfo();
+        return {
+          ...prev,
+          versionName: bundled.versionName,
+          webVersion: bundled.webVersion,
+          usingOta: false,
+        };
+      });
+      showToast('已回退至安装包内置稳定版本', false);
+    } catch {
+      showToast('回退失败，请重启应用后重试', false);
+    }
+  }, [isNativeAndroid, showToast]);
+
   const handleToggleFavorite = useCallback((photoId: string) => {
     setLibrary((prev) => toggleFavoritePhoto(prev, photoId));
   }, []);
@@ -947,9 +1168,20 @@ export default function App() {
             preferences={preferences}
             stats={stats}
             isNativeAndroid={isNativeAndroid}
+            localVersion={localVersion}
+            updateSource={updateSource}
+            isCheckingUpdate={isCheckingUpdate}
+            lastCheckedLabel={lastCheckedLabel}
             onChangeTheme={handleChangeTheme}
             onChangeDefaultPreset={handleChangeDefaultPreset}
             onUpdatePreferences={handleUpdatePreferences}
+            onUpdateSourceChange={handleUpdateSourceChange}
+            onCheckUpdates={() => {
+              void handleCheckForUpdates({ silent: false });
+            }}
+            onRollbackOta={() => {
+              void handleRollbackOta();
+            }}
             onScanNativeGallery={() => {
               void handleScanNativeGallery();
             }}
@@ -972,6 +1204,24 @@ export default function App() {
         onTrash={(photoId) => handleSwipeDecision(photoId, 'trash')}
         onToggleFavorite={handleToggleFavorite}
       />
+
+      {pendingUpdate && (
+        <UpdatePromptModal
+          decision={pendingUpdate}
+          isNativeAndroid={isNativeAndroid}
+          isApplying={isApplyingUpdate}
+          progress={updateProgress}
+          errorMessage={updateError}
+          onApply={() => {
+            void handleApplyPendingUpdate();
+          }}
+          onClose={() => {
+            setPendingUpdate(null);
+            setUpdateError(null);
+            setUpdateProgress(null);
+          }}
+        />
+      )}
 
       {/* Offline Notice */}
       {!isOnline && (
