@@ -392,7 +392,9 @@ export function groupSimilarPhotos(photos: PhotoItem[]): SimilarCluster[] {
   const clusters: SimilarCluster[] = [];
   for (const [groupId, items] of byGroup.entries()) {
     if (items.length < 2) continue;
-    const sorted = [...items].sort((a, b) => b.sharpnessScore - a.sharpnessScore);
+    const sorted = [...items].sort(
+      (a, b) => scorePhotoForBestSelection(b) - scorePhotoForBestSelection(a),
+    );
     const best = sorted[0];
     const reclaimableBytes = sorted
       .slice(1)
@@ -443,7 +445,21 @@ export function scorePhotoForBestSelection(photo: PhotoItem): number {
   const resolutionBonus = photo.width * photo.height >= 12_000_000 ? 4 : 0;
   const favoriteBonus = photo.favorite ? 12 : 0;
   const blurPenalty = photo.isBlurry ? -30 : 0;
-  return photo.sharpnessScore + resolutionBonus + favoriteBonus + blurPenalty;
+  const exposureBonus =
+    typeof photo.exposureScore === 'number'
+      ? (photo.exposureScore - 70) * 0.25
+      : 0;
+  const pixels = Math.max(1, photo.width * photo.height);
+  const detailBonus =
+    photo.sizeBytes > 0 ? Math.min(3.5, (photo.sizeBytes / pixels) * 3.5) : 0;
+  return (
+    photo.sharpnessScore +
+    exposureBonus +
+    detailBonus +
+    resolutionBonus +
+    favoriteBonus +
+    blurPenalty
+  );
 }
 
 export function pickSmartBestPhotoIds(clusters: SimilarCluster[]): {

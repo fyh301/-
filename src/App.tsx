@@ -28,7 +28,11 @@ import {
   type NativeReviewOverlay,
 } from './utils/nativeStateOverlay';
 import {
+  applyMirrorPrefixToUrl,
+  buildMirrorCandidateUrls,
   evaluateUpdateDecision,
+  extractMirrorPrefix,
+  formatUpdateErrorMessage,
   getBundledBuildInfo,
   parseUpdateManifest,
   resolveManifestUrl,
@@ -41,6 +45,7 @@ import {
   computeVisualEnrichmentMap,
   loadVisualFeatureCache,
   runIncrementalVisualAnalysis,
+  type SimilaritySensitivity,
   type VisualAnalysisProgress,
   type VisualFeatureRecord,
 } from './utils/visualAnalysisEngine';
@@ -94,6 +99,7 @@ const NATIVE_OVERLAY_KEY = 'eternal_album_native_overlay_v1';
 const PREFS_KEY = 'eternal_album_prefs_v2';
 const LAST_VIEWED_KEY = 'eternal_album_last_viewed_v1';
 const UPDATE_SOURCE_KEY = 'eternal_album_update_source_v1';
+const SIMILARITY_SENSITIVITY_KEY = 'eternal_album_similarity_mode_v1';
 
 function loadInitialUpdateSource(): string {
   try {
@@ -103,6 +109,16 @@ function loadInitialUpdateSource(): string {
     // ignore
   }
   return getBundledBuildInfo().updateRepo;
+}
+
+function loadInitialSimilaritySensitivity(): SimilaritySensitivity {
+  try {
+    const saved = window.localStorage.getItem(SIMILARITY_SENSITIVITY_KEY);
+    if (saved === 'burst' || saved === 'standard') return saved;
+  } catch {
+    // ignore
+  }
+  return 'standard';
 }
 
 interface ToastState {
@@ -288,7 +304,13 @@ export default function App() {
 
   const [smartDetailCategory, setSmartDetailCategory] =
     useState<SmartCategory | null>(null);
-  const [inspectedPhotoId, setInspectedPhotoId] = useState<string | null>(null);
+  const [similaritySensitivity, setSimilaritySensitivity] =
+    useState<SimilaritySensitivity>(loadInitialSimilaritySensitivity);
+  const [inspectedContext, setInspectedContext] = useState<{
+    photoId: string;
+    listIds: string[];
+    bestIds?: string[];
+  } | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
   const [isScanningGallery, setIsScanningGallery] = useState(false);
   const [scanProgress, setScanProgress] = useState<{
@@ -334,6 +356,9 @@ export default function App() {
     isNativeAndroid ? loadVisualFeatureCache() : {},
   );
   const visualAbortRef = useRef<AbortController | null>(null);
+  const workingMirrorPrefixRef = useRef<string>('');
+  const similaritySensitivityRef = useRef<SimilaritySensitivity>(similaritySensitivity);
+  similaritySensitivityRef.current = similaritySensitivity;
   const photosSnapshotRef = useRef<PhotoItem[]>(library.photos);
   photosSnapshotRef.current = library.photos;
 
@@ -582,9 +607,61 @@ export default function App() {
     [library.photos],
   );
 
+  const photoByIdMap = useMemo(() => {
+    const map = new Map<string, PhotoItem>();
+    for (const p of library.photos) {
+      map.set(p.id, p);
+    }
+    return map;
+  }, [library.photos]);
+
   const inspectedPhoto = useMemo(
-    () => library.photos.find((p) => p.id === inspectedPhotoId) ?? null,
-    [library.photos, inspectedPhotoId],
+    () =>
+      inspectedContext
+        ? (photoByIdMap.get(inspectedContext.photoId) ?? null)
+        : null,
+    [inspectedContext, photoByIdMap],
+  );
+
+  const inspectedPhotoList = useMemo(() => {
+    if (!inspectedContext || inspectedContext.listIds.length <= 1) {
+      return undefined;
+    }
+    const resolved: PhotoItem[] = [];
+    for (const id of inspectedContext.listIds) {
+      const item = photoByIdMap.get(id);
+      if (item && item.status !== 'deleted') {
+        resolved.push(item);
+      }
+    }
+    return resolved.length > 0 ? resolved : undefined;
+  }, [inspectedContext, photoByIdMap]);
+
+  const inspectedBestPhotoIds = useMemo(
+    () =>
+      inspectedContext?.bestIds && inspectedContext.bestIds.length > 0
+        ? new Set(inspectedContext.bestIds)
+        : undefined,
+    [inspectedContext],
+  );
+
+  const handleOpenLightbox = useCallback(
+    (
+      photo: PhotoItem,
+      contextPhotos?: PhotoItem[],
+      bestPhotoIds?: Set<string>,
+    ) => {
+      const listIds =
+        contextPhotos && contextPhotos.length > 0
+          ? contextPhotos.map((p) => p.id)
+          : [photo.id];
+      setInspectedContext({
+        photoId: photo.id,
+        listIds: listIds.includes(photo.id) ? listIds : [photo.id, ...listIds],
+        bestIds: bestPhotoIds ? Array.from(bestPhotoIds) : undefined,
+      });
+    },
+    [],
   );
 
   const handleSelectTab = useCallback((tab: NavTab) => {
@@ -807,7 +884,11 @@ export default function App() {
 
       const applyFeatures = (features: Record<string, VisualFeatureRecord>) => {
         setLibrary((prev) => {
-          const patches = computeVisualEnrichmentMap(prev.photos, features);
+          const patches = computeVisualEnrichmentMap(
+            prev.photos,
+            features,
+            similaritySensitivityRef.current,
+          );
           const enriched = applyVisualEnrichmentToPhotos(prev.photos, patches);
           if (enriched === prev.photos) return prev;
           return { ...prev, photos: enriched };
@@ -858,6 +939,38 @@ export default function App() {
       }
     },
     [isNativeAndroid],
+  );
+
+  const handleChangeSimilaritySensitivity = useCallback(
+    (nextMode: SimilaritySensitivity) => {
+      if (nextMode === similaritySensitivityRef.current) return;
+      similaritySensitivityRef.current = nextMode;
+      setSimilaritySensitivity(nextMode);
+      try {
+        window.localStorage.setItem(SIMILARITY_SENSITIVITY_KEY, nextMode);
+      } catch {
+        // ignore storage errors
+      }
+      if (Object.keys(visualFeaturesRef.current).length > 0) {
+        setLibrary((prev) => {
+          const patches = computeVisualEnrichmentMap(
+            prev.photos,
+            visualFeaturesRef.current,
+            nextMode,
+          );
+          const enriched = applyVisualEnrichmentToPhotos(prev.photos, patches);
+          if (enriched === prev.photos) return prev;
+          return { ...prev, photos: enriched };
+        });
+      }
+      showToast(
+        nextMode === 'burst'
+          ? '已切换为「连拍增强」模式，已即时重新分组'
+          : '已切换为「标准」识别模式，已即时重新分组',
+        false,
+      );
+    },
+    [showToast],
   );
 
   // Run real visual similarity & blur analysis automatically when entering 智能清理 on Android APK
@@ -938,9 +1051,26 @@ export default function App() {
       setIsCheckingUpdate(true);
       setUpdateError(null);
       try {
-        const rawJson = await fetchNativeUpdateManifest(manifestUrl);
-        const manifest = parseUpdateManifest(rawJson);
+        const candidates = buildMirrorCandidateUrls(manifestUrl);
+        let manifest = null as ReturnType<typeof parseUpdateManifest>;
+        let lastErr: unknown = null;
+
+        for (const candidateUrl of candidates) {
+          try {
+            const rawJson = await fetchNativeUpdateManifest(candidateUrl);
+            const parsed = parseUpdateManifest(rawJson);
+            if (parsed) {
+              manifest = parsed;
+              workingMirrorPrefixRef.current = extractMirrorPrefix(candidateUrl);
+              break;
+            }
+          } catch (err) {
+            lastErr = err;
+          }
+        }
+
         if (!manifest) {
+          if (lastErr) throw lastErr;
           if (!silent) {
             showToast('更新清单格式无效，请确认 GitHub Release 已发布', false);
           }
@@ -962,8 +1092,7 @@ export default function App() {
         setPendingUpdate(decision);
       } catch (err) {
         if (!silent) {
-          const msg = err instanceof Error ? err.message : '网络异常';
-          showToast(`检查更新失败：${msg}`, false);
+          showToast(formatUpdateErrorMessage(err), false);
         }
       } finally {
         setIsCheckingUpdate(false);
@@ -1005,11 +1134,29 @@ export default function App() {
 
     try {
       if (pendingUpdate.kind === 'ota') {
-        await applyNativeWebUpdate(
+        const bundleUrls = applyMirrorPrefixToUrl(
           pendingUpdate.manifest.webBundleUrl,
-          pendingUpdate.manifest.webVersion,
-          (evt) => setUpdateProgress(evt),
+          workingMirrorPrefixRef.current,
         );
+        let applied = false;
+        let lastErr: unknown = null;
+        for (const candidateUrl of bundleUrls) {
+          try {
+            await applyNativeWebUpdate(
+              candidateUrl,
+              pendingUpdate.manifest.webVersion,
+              (evt) => setUpdateProgress(evt),
+            );
+            workingMirrorPrefixRef.current = extractMirrorPrefix(candidateUrl);
+            applied = true;
+            break;
+          } catch (err) {
+            lastErr = err;
+          }
+        }
+        if (!applied) {
+          throw lastErr ?? new Error('OTA 下载失败');
+        }
         setLocalVersion((prev) => ({
           ...prev,
           versionName: pendingUpdate.manifest.versionName,
@@ -1019,10 +1166,26 @@ export default function App() {
         setPendingUpdate(null);
         showToast(`已在线更新至 v${pendingUpdate.manifest.versionName}`, false);
       } else {
-        const res = await downloadAndInstallNativeApk(
+        const apkUrls = applyMirrorPrefixToUrl(
           pendingUpdate.manifest.apkUrl,
-          (evt) => setUpdateProgress(evt),
+          workingMirrorPrefixRef.current,
         );
+        let res: { started: boolean; needsInstallPermission?: boolean } | null = null;
+        let lastErr: unknown = null;
+        for (const candidateUrl of apkUrls) {
+          try {
+            res = await downloadAndInstallNativeApk(candidateUrl, (evt) =>
+              setUpdateProgress(evt),
+            );
+            workingMirrorPrefixRef.current = extractMirrorPrefix(candidateUrl);
+            break;
+          } catch (err) {
+            lastErr = err;
+          }
+        }
+        if (!res) {
+          throw lastErr ?? new Error('APK 下载失败');
+        }
         if (res.needsInstallPermission) {
           setUpdateError('请在弹出的系统设置中允许「永恒相册」安装应用，然后再次点击覆盖安装');
         } else if (res.started) {
@@ -1031,8 +1194,7 @@ export default function App() {
         }
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '更新下载失败，请稍后重试';
-      setUpdateError(msg);
+      setUpdateError(formatUpdateErrorMessage(err));
     } finally {
       setIsApplyingUpdate(false);
     }
@@ -1194,7 +1356,7 @@ export default function App() {
             onBack={() => setTrashOpen(false)}
             onRestore={handleRestore}
             onEmptyTrash={handleEmptyTrash}
-            onInspect={(photo) => setInspectedPhotoId(photo.id)}
+            onInspect={(photo) => handleOpenLightbox(photo, trashedPhotos)}
             onResetDemo={handleResetDemo}
           />
         ) : activeTab === 'organize' ? (
@@ -1219,7 +1381,7 @@ export default function App() {
               onBatchTrash={handleBatchTrash}
               onMoveToAlbum={handleMoveToAlbum}
               onUndo={handleUndo}
-              onInspect={(photo) => setInspectedPhotoId(photo.id)}
+              onInspect={(photo) => handleOpenLightbox(photo)}
               onGoToTrash={() => setTrashOpen(true)}
             />
           ) : (
@@ -1254,12 +1416,14 @@ export default function App() {
             screenshotPhotos={screenshotPhotos}
             largePhotos={largePhotos}
             showGridFileSize={preferences.gridShowFileSize === 'all'}
+            similaritySensitivity={similaritySensitivity}
+            onChangeSimilaritySensitivity={handleChangeSimilaritySensitivity}
             visualAnalysisProgress={visualAnalysisProgress}
             onReanalyze={() => {
               void startVisualAnalysis(true);
             }}
             onBatchTrash={handleBatchTrash}
-            onInspect={(photo) => setInspectedPhotoId(photo.id)}
+            onInspect={handleOpenLightbox}
           />
         ) : activeTab === 'compress' ? (
           <CompressView
@@ -1313,8 +1477,17 @@ export default function App() {
 
       <PhotoLightbox
         photo={inspectedPhoto}
-        onClose={() => setInspectedPhotoId(null)}
+        photos={inspectedPhotoList}
+        bestPhotoIds={inspectedBestPhotoIds}
+        swipeDeleteHaptics={preferences.swipeDeleteHaptics}
+        onSelectPhoto={(photoId) =>
+          setInspectedContext((prev) =>
+            prev ? { ...prev, photoId } : { photoId, listIds: [photoId] },
+          )
+        }
+        onClose={() => setInspectedContext(null)}
         onTrash={(photoId) => handleSwipeDecision(photoId, 'trash')}
+        onRestore={(photoId) => handleRestore([photoId])}
         onToggleFavorite={handleToggleFavorite}
       />
 
@@ -1351,16 +1524,16 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className={`fixed left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-full bg-[#101828]/95 dark:bg-[#F0F6FC]/95 text-white dark:text-[#0D1117] text-xs md:text-sm font-medium shadow-xl flex items-center gap-3 whitespace-nowrap backdrop-blur-md ${
+          className={`fixed left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-2rem)] px-4 py-2.5 rounded-2xl bg-[#101828]/95 dark:bg-[#F0F6FC]/95 text-white dark:text-[#0D1117] text-xs md:text-sm font-medium shadow-xl flex items-center justify-center gap-3 whitespace-normal break-words text-center backdrop-blur-md ${
             isImmersiveSubView ? 'top-16' : 'bottom-20 md:bottom-6'
           }`}
         >
-          <span>{toast.message}</span>
+          <span className="leading-snug">{toast.message}</span>
           {toast.canUndo && library.history.length > 0 && (
             <button
               type="button"
               onClick={handleUndo}
-              className="text-[#7CC4FF] dark:text-[#1677FF] hover:underline font-semibold"
+              className="text-[#7CC4FF] dark:text-[#1677FF] hover:underline font-semibold shrink-0"
             >
               撤销
             </button>

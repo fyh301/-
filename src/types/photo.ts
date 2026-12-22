@@ -74,6 +74,7 @@ export interface PhotoItem {
   location: string;
   device: string;
   sharpnessScore: number; // 0 - 100
+  exposureScore?: number; // 0 - 100 balanced exposure score (higher = well-exposed, not clipped/too dark)
   isScreenshot: boolean;
   isBlurry: boolean;
   isOnThisDay?: boolean;

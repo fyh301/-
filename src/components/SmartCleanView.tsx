@@ -24,7 +24,10 @@ import {
   pickSmartBestPhotoIds,
   SHORT_CLIP_MAX_SECONDS,
 } from '../utils/photoEngine';
-import type { VisualAnalysisProgress } from '../utils/visualAnalysisEngine';
+import type {
+  SimilaritySensitivity,
+  VisualAnalysisProgress,
+} from '../utils/visualAnalysisEngine';
 import { PhotoMedia } from './PhotoMedia';
 
 interface SmartCleanViewProps {
@@ -38,10 +41,16 @@ interface SmartCleanViewProps {
   screenshotPhotos: PhotoItem[];
   largePhotos: PhotoItem[];
   showGridFileSize?: boolean;
+  similaritySensitivity?: SimilaritySensitivity;
+  onChangeSimilaritySensitivity?: (mode: SimilaritySensitivity) => void;
   visualAnalysisProgress?: VisualAnalysisProgress | null;
   onReanalyze?: () => void;
   onBatchTrash: (photoIds: string[]) => void;
-  onInspect: (photo: PhotoItem) => void;
+  onInspect: (
+    photo: PhotoItem,
+    contextPhotos?: PhotoItem[],
+    bestPhotoIds?: Set<string>,
+  ) => void;
 }
 
 const CATEGORY_TITLES: Record<SmartCategory, string> = {
@@ -201,6 +210,8 @@ export function SmartCleanView({
   screenshotPhotos,
   largePhotos,
   showGridFileSize = false,
+  similaritySensitivity = 'standard',
+  onChangeSimilaritySensitivity,
   visualAnalysisProgress = null,
   onReanalyze,
   onBatchTrash,
@@ -734,6 +745,57 @@ export function SmartCleanView({
         </div>
       </div>
 
+      {/* Similarity Sensitivity Mode Selector (Instant Re-cluster on 相似照片 detail page) */}
+      {detailCategory === 'similar' && onChangeSimilaritySensitivity && (
+        <div
+          data-testid="smart-sensitivity-bar"
+          className="frost-card rounded-2xl px-3.5 py-2.5 mb-3.5 flex items-center justify-between gap-2.5"
+        >
+          <div className="min-w-0">
+            <p className="text-xs font-bold text-[#101828] dark:text-white leading-tight">
+              识别灵敏度
+            </p>
+            <p className="text-[11px] text-[#667085] dark:text-[#9AA6B2] truncate mt-0.5">
+              {similaritySensitivity === 'burst'
+                ? '连拍增强 · 提高同场景微调角度检出率'
+                : '标准模式 · 精准匹配连拍与重复画面'}
+            </p>
+          </div>
+          <div
+            role="group"
+            aria-label="相似照片识别灵敏度"
+            className="inline-flex items-center p-0.5 rounded-full bg-[#E9EFF6] dark:bg-white/10 shrink-0"
+          >
+            <button
+              type="button"
+              data-testid="sensitivity-standard"
+              onClick={() => onChangeSimilaritySensitivity('standard')}
+              aria-pressed={similaritySensitivity === 'standard'}
+              className={`px-3 py-1 rounded-full text-xs font-semibold transition-all ${
+                similaritySensitivity === 'standard'
+                  ? 'bg-white dark:bg-[#1E2530] text-[#101828] dark:text-white shadow-xs'
+                  : 'text-[#667085] dark:text-[#9AA6B2]'
+              }`}
+            >
+              标准
+            </button>
+            <button
+              type="button"
+              data-testid="sensitivity-burst"
+              onClick={() => onChangeSimilaritySensitivity('burst')}
+              aria-pressed={similaritySensitivity === 'burst'}
+              className={`px-3 py-1 rounded-full text-xs font-semibold transition-all ${
+                similaritySensitivity === 'burst'
+                  ? 'bg-[#1677FF] text-white shadow-xs'
+                  : 'text-[#667085] dark:text-[#9AA6B2]'
+              }`}
+            >
+              连拍增强
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Empty State */}
       {currentCategoryItems.length === 0 ? (
         <div className="frost-card rounded-[28px] p-10 text-center space-y-3 mt-6">
@@ -792,7 +854,13 @@ export function SmartCleanView({
                       >
                         <button
                           type="button"
-                          onClick={() => onInspect(photo)}
+                          onClick={() =>
+                            onInspect(
+                              photo,
+                              cluster.photos,
+                              new Set([cluster.bestPhotoId]),
+                            )
+                          }
                           aria-label={`预览 ${photo.title}`}
                           className="w-full h-full block"
                         >
@@ -892,7 +960,7 @@ export function SmartCleanView({
                 >
                   <button
                     type="button"
-                    onClick={() => onInspect(photo)}
+                    onClick={() => onInspect(photo, currentCategoryItems)}
                     aria-label={`预览 ${photo.title}`}
                     className="w-full h-full block"
                   >

@@ -1,12 +1,20 @@
 import type { PhotoItem } from '../types/photo';
 import { formatShortDate } from './photoEngine';
 
+export type SimilaritySensitivity = 'standard' | 'burst';
+
 export interface VisualFeatureRecord {
-  /** 16-char hex string representing 64-bit difference hash (dHash) */
+  /** 16-char hex string representing 64-bit horizontal difference hash (dHash) */
   dHash: string;
+  /** 16-char hex string representing 64-bit vertical difference hash (vHash) */
+  vHash?: string;
+  /** 27-char hex string representing 3x3 spatial RGB cells (9 cells x 3 channels, 0-15 each) */
+  grid27?: string;
   /** Laplacian variance-based sharpness score in [10, 98]; < 40 indicates blurry */
   sharpnessScore: number;
-  /** Coarse mean RGB (0-255) to avoid false similar matches across unrelated colors */
+  /** Balanced exposure score in [20, 100] (penalizes severe over/underexposure) */
+  exposureScore?: number;
+  /** Coarse mean RGB (0-255) */
   r: number;
   g: number;
   b: number;
@@ -20,7 +28,7 @@ export interface VisualAnalysisProgress {
   running: boolean;
 }
 
-const VISUAL_CACHE_KEY = 'eternal_album_visual_cache_v1';
+const VISUAL_CACHE_KEY = 'eternal_album_visual_cache_v2';
 const MAX_CACHED_FEATURES = 12000;
 
 /**
@@ -222,15 +230,73 @@ export function hammingDistanceHex(hexA: string, hexB: string): number {
 }
 
 /**
+ * Computes a 64-bit vertical difference hash (16 hex chars) from an 8x9 grayscale array (length 72).
+ */
+export function computeVHashFromGrayscale(gray8x9: ArrayLike<number>): string {
+  let hex = '';
+  for (let row = 0; row < 8; row += 1) {
+    let byteVal = 0;
+    const curOff = row * 8;
+    const nextOff = (row + 1) * 8;
+    for (let col = 0; col < 8; col += 1) {
+      if (gray8x9[curOff + col] > gray8x9[nextOff + col]) {
+        byteVal |= 1 << (7 - col);
+      }
+    }
+    hex += byteVal.toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
+/**
+ * Computes mean per-channel RGB distance (0..255) between two 27-char 3x3 spatial color grids.
+ * Tolerates minor camera translation, angle shifts, and subject micro-movement within the same scene.
+ */
+export function spatialColorDistance(gridA?: string, gridB?: string): number {
+  if (!gridA || !gridB || gridA.length !== 27 || gridB.length !== 27) {
+    return 255;
+  }
+  let sumAbs = 0;
+  for (let i = 0; i < 27; i += 1) {
+    const a = parseInt(gridA[i], 16);
+    const b = parseInt(gridB[i], 16);
+    if (Number.isNaN(a) || Number.isNaN(b)) return 255;
+    sumAbs += Math.abs(a - b) * 17; // 0..15 -> 0..255
+  }
+  return sumAbs / 27;
+}
+
+/**
+ * Computes balanced exposure score (20..100) from mean luminance and luminance std dev.
+ */
+export function computeExposureScore(meanLuma: number, lumaStd: number): number {
+  const lumaPenalty = Math.max(0, Math.abs(meanLuma - 132) - 24) * 0.72;
+  const contrastPenalty = lumaStd < 24 ? (24 - lumaStd) * 1.1 : 0;
+  return Math.round(
+    Math.max(20, Math.min(100, 100 - lumaPenalty - contrastPenalty)),
+  );
+}
+
+/**
  * Computes Laplacian edge variance & sharpness score (10..98) on a square WxW grayscale image.
  * Scores < 40 indicate blurry / out-of-focus / motion-shaken photos.
  */
 export function computeLaplacianSharpnessFromGrayscale(
   gray: ArrayLike<number>,
   size: number,
-): { sharpnessScore: number; laplacianVariance: number; lumaStd: number } {
+): {
+  sharpnessScore: number;
+  exposureScore: number;
+  laplacianVariance: number;
+  lumaStd: number;
+} {
   if (size < 6 || gray.length < size * size) {
-    return { sharpnessScore: 72, laplacianVariance: 300, lumaStd: 40 };
+    return {
+      sharpnessScore: 72,
+      exposureScore: 80,
+      laplacianVariance: 300,
+      lumaStd: 40,
+    };
   }
 
   // Inspect central region (skip 10% border to ignore letterbox/frame edges)
@@ -258,7 +324,12 @@ export function computeLaplacianSharpnessFromGrayscale(
   }
 
   if (count <= 0) {
-    return { sharpnessScore: 72, laplacianVariance: 300, lumaStd: 40 };
+    return {
+      sharpnessScore: 72,
+      exposureScore: 80,
+      laplacianVariance: 300,
+      lumaStd: 40,
+    };
   }
 
   const meanLap = sumLap / count;
@@ -272,8 +343,9 @@ export function computeLaplacianSharpnessFromGrayscale(
     98,
     Math.max(10, Math.round(10 + 88 * (1 - Math.exp(-laplacianVariance / 240)))),
   );
+  const exposureScore = computeExposureScore(meanLuma, lumaStd);
 
-  return { sharpnessScore, laplacianVariance, lumaStd };
+  return { sharpnessScore, exposureScore, laplacianVariance, lumaStd };
 }
 
 class DisjointSet {
@@ -321,6 +393,7 @@ function aspectRatioDiff(a: PhotoItem, b: PhotoItem): number {
 
 export interface VisualEnrichmentPatch {
   sharpnessScore: number;
+  exposureScore?: number;
   isBlurry: boolean;
   isScreenshot: boolean;
   similarGroupId?: string;
@@ -328,14 +401,76 @@ export interface VisualEnrichmentPatch {
   similarGroupTime?: string;
 }
 
+function isVisuallySimilarPair(
+  a: { photo: PhotoItem; feat: VisualFeatureRecord; tsMs: number },
+  b: { photo: PhotoItem; feat: VisualFeatureRecord; tsMs: number },
+  sensitivity: SimilaritySensitivity,
+): boolean {
+  const dtMs = Math.abs(b.tsMs - a.tsMs);
+  const ratioDiff = aspectRatioDiff(a.photo, b.photo);
+  const maxRatioDiff = sensitivity === 'burst' ? 0.22 : 0.16;
+  if (ratioDiff > maxRatioDiff) return false;
+
+  const dDist = hammingDistanceHex(a.feat.dHash, b.feat.dHash);
+  const hasVHash = Boolean(a.feat.vHash && b.feat.vHash);
+  const vDist = hasVHash
+    ? hammingDistanceHex(a.feat.vHash!, b.feat.vHash!)
+    : dDist;
+  const minHash = Math.min(dDist, vDist);
+  const avgHash = (dDist + vDist) / 2;
+
+  const hasGrid = Boolean(a.feat.grid27 && b.feat.grid27);
+  const spColor = hasGrid
+    ? spatialColorDistance(a.feat.grid27, b.feat.grid27)
+    : colorDistance(a.feat, b.feat) * 0.72;
+  const meanColor = colorDistance(a.feat, b.feat);
+
+  const FIVE_MIN_MS = 5 * 60 * 1000;
+  const THREE_MIN_MS = 3 * 60 * 1000;
+  const TWO_HOURS_MS = 2 * 60 * 60 * 1000;
+  const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
+
+  if (sensitivity === 'burst') {
+    // High-recall same-scene burst mode: catches angle adjustments, zoom shifts, and pose tweaks
+    if (dtMs <= FIVE_MIN_MS) {
+      if (minHash <= 17 && spColor <= 36) return true;
+      if (avgHash <= 20 && spColor <= 24 && meanColor <= 38) return true;
+      if (dtMs <= 60 * 1000 && spColor <= 20 && meanColor <= 32) return true;
+    }
+    if (dtMs <= TWO_HOURS_MS) {
+      if (avgHash <= 14 && spColor <= 30 && meanColor <= 40) return true;
+    }
+    if (dtMs <= TWENTY_FOUR_HOURS_MS) {
+      if (dDist <= 12 && vDist <= 12 && spColor <= 26 && meanColor <= 36) return true;
+    }
+    return dDist <= 5 && vDist <= 5 && spColor <= 20 && meanColor <= 26;
+  }
+
+  // Standard balanced mode: catches bursts accurately while keeping false positives very low
+  if (dtMs <= THREE_MIN_MS) {
+    if (minHash <= 14 && avgHash <= 16 && spColor <= 32) return true;
+    if (dtMs <= 45 * 1000 && minHash <= 17 && spColor <= 22 && meanColor <= 34) {
+      return true;
+    }
+  }
+  if (dtMs <= TWO_HOURS_MS) {
+    if (dDist <= 11 && vDist <= 12 && spColor <= 28 && meanColor <= 36) return true;
+  }
+  if (dtMs <= TWENTY_FOUR_HOURS_MS) {
+    if (dDist <= 10 && vDist <= 10 && spColor <= 24 && meanColor <= 32) return true;
+  }
+  return dDist <= 4 && vDist <= 4 && spColor <= 18 && meanColor <= 24;
+}
+
 /**
  * Pure clustering & blur classification over photos + extracted VisualFeatureRecords.
- * Runs in O(N) time via temporal sliding window + 16-bit prefix exact-duplicate index,
- * easily handling 10,000+ photos in < 25ms.
+ * Uses time-tiered multi-feature fusion (dHash + vHash + 3x3 spatial color grid)
+ * and runs in O(N) time for 10,000+ photos (< 25ms).
  */
 export function computeVisualEnrichmentMap(
   photos: PhotoItem[],
   features: Record<string, VisualFeatureRecord>,
+  sensitivity: SimilaritySensitivity = 'standard',
 ): Record<string, VisualEnrichmentPatch> {
   const patches: Record<string, VisualEnrichmentPatch> = {};
 
@@ -364,6 +499,7 @@ export function computeVisualEnrichmentMap(
       if (isScreenshot && !photo.isScreenshot) {
         patches[photo.id] = {
           sharpnessScore: photo.sharpnessScore,
+          exposureScore: photo.exposureScore,
           isBlurry: photo.isBlurry,
           isScreenshot: true,
           similarGroupId: photo.similarGroupId,
@@ -379,6 +515,7 @@ export function computeVisualEnrichmentMap(
 
     patches[photo.id] = {
       sharpnessScore: feat.sharpnessScore,
+      exposureScore: feat.exposureScore,
       isBlurry,
       isScreenshot,
     };
@@ -407,7 +544,7 @@ export function computeVisualEnrichmentMap(
 
   const dsu = new DisjointSet(candidates.length);
   const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
-  const MAX_TEMPORAL_WINDOW = 28;
+  const MAX_TEMPORAL_WINDOW = sensitivity === 'burst' ? 40 : 28;
 
   // 1. Temporal sliding window: catches burst shots & angle adjustments within 24 hours
   for (let i = 0; i < candidates.length; i += 1) {
@@ -416,16 +553,14 @@ export function computeVisualEnrichmentMap(
     for (let j = i + 1; j < limit; j += 1) {
       const b = candidates[j];
       if (b.tsMs - a.tsMs > TWENTY_FOUR_HOURS_MS) break;
-      if (aspectRatioDiff(a.photo, b.photo) > 0.15) continue;
-      const dist = hammingDistanceHex(a.feat.dHash, b.feat.dHash);
-      if (dist <= 10 && colorDistance(a.feat, b.feat) <= 36) {
+      if (isVisuallySimilarPair(a, b, sensitivity)) {
         dsu.union(i, j);
       }
     }
   }
 
   // 2. Multi-band prefix buckets (4 bands of 4 hex chars = 16 bits each):
-  // Guarantees catching near-identical duplicates across ANY date (hamming <= 3) in O(N)
+  // Guarantees catching near-identical duplicates across ANY date in O(N)
   const bands: Array<Map<string, number[]>> = [
     new Map(),
     new Map(),
@@ -440,15 +575,10 @@ export function computeVisualEnrichmentMap(
       const key = hash.slice(b * 4, b * 4 + 4);
       const bucket = bands[b].get(key);
       if (bucket) {
-        // Bound bucket checks on flat/uniform hashes
         const checkLimit = Math.min(bucket.length, 32);
         for (let k = 0; k < checkLimit; k += 1) {
           const otherIdx = bucket[k];
-          const a = candidates[otherIdx];
-          const c = candidates[i];
-          if (aspectRatioDiff(a.photo, c.photo) > 0.12) continue;
-          const dist = hammingDistanceHex(a.feat.dHash, c.feat.dHash);
-          if (dist <= 4 && colorDistance(a.feat, c.feat) <= 24) {
+          if (isVisuallySimilarPair(candidates[otherIdx], candidates[i], sensitivity)) {
             dsu.union(otherIdx, i);
           }
         }
@@ -480,7 +610,7 @@ export function computeVisualEnrichmentMap(
     const spanMs = Math.abs(last.tsMs - anchor.tsMs);
     const groupId = `sim-v-${anchor.photo.id}`;
     const label =
-      spanMs <= 30 * 60 * 1000
+      spanMs <= 10 * 60 * 1000
         ? '连拍相似组'
         : spanMs <= TWENTY_FOUR_HOURS_MS
           ? '同日相似组'
@@ -520,6 +650,7 @@ export function applyVisualEnrichmentToPhotos(
 
     if (
       photo.sharpnessScore === patch.sharpnessScore &&
+      photo.exposureScore === patch.exposureScore &&
       photo.isBlurry === patch.isBlurry &&
       photo.isScreenshot === patch.isScreenshot &&
       photo.mediaType === nextMediaType &&
@@ -536,6 +667,7 @@ export function applyVisualEnrichmentToPhotos(
       mediaType: nextMediaType,
       isScreenshot: patch.isScreenshot,
       sharpnessScore: patch.sharpnessScore,
+      exposureScore: patch.exposureScore,
       isBlurry: patch.isBlurry,
       similarGroupId: patch.similarGroupId,
       similarGroupLabel: patch.similarGroupLabel,
@@ -548,7 +680,17 @@ export function applyVisualEnrichmentToPhotos(
 
 // ==================== Persistent Compact Feature Cache ====================
 
-type CompactFeatureTuple = [string, number, number, number, number, number];
+type CompactFeatureTuple = [
+  string, // dHash
+  number, // sharpnessScore
+  number, // r
+  number, // g
+  number, // b
+  number, // lumaStd
+  string?, // vHash
+  string?, // grid27
+  number?, // exposureScore
+];
 
 export function loadVisualFeatureCache(): Record<string, VisualFeatureRecord> {
   if (typeof window === 'undefined') return {};
@@ -567,6 +709,9 @@ export function loadVisualFeatureCache(): Record<string, VisualFeatureRecord> {
           g: Number(tuple[3]) || 0,
           b: Number(tuple[4]) || 0,
           lumaStd: Number(tuple[5]) || 30,
+          vHash: typeof tuple[6] === 'string' ? tuple[6] : undefined,
+          grid27: typeof tuple[7] === 'string' ? tuple[7] : undefined,
+          exposureScore: typeof tuple[8] === 'number' ? tuple[8] : undefined,
         };
       }
     }
@@ -595,6 +740,9 @@ export function saveVisualFeatureCache(
         Math.round(f.g),
         Math.round(f.b),
         Math.round(f.lumaStd),
+        f.vHash,
+        f.grid27,
+        typeof f.exposureScore === 'number' ? Math.round(f.exposureScore) : undefined,
       ];
     }
     window.localStorage.setItem(VISUAL_CACHE_KEY, JSON.stringify(compact));
@@ -650,7 +798,7 @@ function getAnalysisCanvases(): {
   if (!sharedDHashCanvas) {
     sharedDHashCanvas = document.createElement('canvas');
     sharedDHashCanvas.width = 9;
-    sharedDHashCanvas.height = 8;
+    sharedDHashCanvas.height = 9;
   }
   if (!sharedSharpCanvas) {
     sharedSharpCanvas = document.createElement('canvas');
@@ -676,28 +824,59 @@ export async function extractVisualFeatureFromUrl(
   if (!dHashCtx || !sharpCtx) return null;
 
   try {
-    // 1. 9x8 downscale for 64-bit dHash + mean RGB
-    dHashCtx.clearRect(0, 0, 9, 8);
-    dHashCtx.drawImage(img, 0, 0, 9, 8);
-    const dPixels = dHashCtx.getImageData(0, 0, 9, 8).data;
+    // 1. Single 9x9 downscale gives dHash (9x8), vHash (8x9), mean RGB, and 3x3 spatial color grid (grid27)
+    dHashCtx.clearRect(0, 0, 9, 9);
+    dHashCtx.drawImage(img, 0, 0, 9, 9);
+    const dPixels = dHashCtx.getImageData(0, 0, 9, 9).data;
     const gray9x8 = new Float32Array(72);
+    const gray8x9 = new Float32Array(72);
+    const cellR = new Float32Array(9);
+    const cellG = new Float32Array(9);
+    const cellB = new Float32Array(9);
     let rSum = 0;
     let gSum = 0;
     let bSum = 0;
 
-    for (let i = 0; i < 72; i += 1) {
-      const p = i * 4;
-      const r = dPixels[p];
-      const g = dPixels[p + 1];
-      const b = dPixels[p + 2];
-      rSum += r;
-      gSum += g;
-      bSum += b;
-      gray9x8[i] = 0.299 * r + 0.587 * g + 0.114 * b;
-    }
-    const dHash = computeDHashFromGrayscale(gray9x8);
+    for (let y = 0; y < 9; y += 1) {
+      const cy = Math.floor(y / 3);
+      for (let x = 0; x < 9; x += 1) {
+        const idx9 = y * 9 + x;
+        const p = idx9 * 4;
+        const r = dPixels[p];
+        const g = dPixels[p + 1];
+        const b = dPixels[p + 2];
+        const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+        rSum += r;
+        gSum += g;
+        bSum += b;
 
-    // 2. 64x64 center-fit downscale for Laplacian sharpness
+        if (y < 8) {
+          gray9x8[y * 9 + x] = luma;
+        }
+        if (x < 8) {
+          gray8x9[y * 8 + x] = luma;
+        }
+
+        const cellIdx = cy * 3 + Math.floor(x / 3);
+        cellR[cellIdx] += r;
+        cellG[cellIdx] += g;
+        cellB[cellIdx] += b;
+      }
+    }
+
+    const dHash = computeDHashFromGrayscale(gray9x8);
+    const vHash = computeVHashFromGrayscale(gray8x9);
+
+    // Pack 3x3 spatial RGB averages into 27 hex chars (9 cells x 3 channels quantized 0..15)
+    let grid27 = '';
+    for (let c = 0; c < 9; c += 1) {
+      const qr = Math.min(15, Math.max(0, Math.round(cellR[c] / 9 / 17)));
+      const qg = Math.min(15, Math.max(0, Math.round(cellG[c] / 9 / 17)));
+      const qb = Math.min(15, Math.max(0, Math.round(cellB[c] / 9 / 17)));
+      grid27 += qr.toString(16) + qg.toString(16) + qb.toString(16);
+    }
+
+    // 2. 64x64 center-fit downscale for Laplacian sharpness & balanced exposure
     sharpCtx.clearRect(0, 0, 64, 64);
     sharpCtx.drawImage(img, 0, 0, 64, 64);
     const sPixels = sharpCtx.getImageData(0, 0, 64, 64).data;
@@ -708,17 +887,18 @@ export async function extractVisualFeatureFromUrl(
         0.299 * sPixels[p] + 0.587 * sPixels[p + 1] + 0.114 * sPixels[p + 2];
     }
 
-    const { sharpnessScore, lumaStd } = computeLaplacianSharpnessFromGrayscale(
-      gray64,
-      64,
-    );
+    const { sharpnessScore, exposureScore, lumaStd } =
+      computeLaplacianSharpnessFromGrayscale(gray64, 64);
 
     return {
       dHash,
+      vHash,
+      grid27,
       sharpnessScore,
-      r: Math.round(rSum / 72),
-      g: Math.round(gSum / 72),
-      b: Math.round(bSum / 72),
+      exposureScore,
+      r: Math.round(rSum / 81),
+      g: Math.round(gSum / 81),
+      b: Math.round(bSum / 81),
       lumaStd: Math.round(lumaStd),
     };
   } catch {

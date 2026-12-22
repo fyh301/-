@@ -8,17 +8,25 @@ import {
   mergeStreamingBatch,
 } from './nativeStateOverlay.ts';
 import {
+  applyMirrorPrefixToUrl,
+  buildMirrorCandidateUrls,
   evaluateUpdateDecision,
+  extractMirrorPrefix,
+  formatUpdateErrorMessage,
+  GITHUB_MIRROR_PREFIXES,
   parseUpdateManifest,
   resolveManifestUrl,
 } from './updateEngine.ts';
 import {
   applyVisualEnrichmentToPhotos,
   computeDHashFromGrayscale,
+  computeExposureScore,
   computeLaplacianSharpnessFromGrayscale,
+  computeVHashFromGrayscale,
   computeVisualEnrichmentMap,
   detectIsScreenshot,
   hammingDistanceHex,
+  spatialColorDistance,
   type VisualFeatureRecord,
 } from './visualAnalysisEngine.ts';
 import {
@@ -51,6 +59,7 @@ import {
   resetAllReviews,
   resolveDeckStartIndex,
   restoreFromTrash,
+  scorePhotoForBestSelection,
   toggleOrganizeMediaType,
   undoLastAction,
 } from './photoEngine.ts';
@@ -658,6 +667,137 @@ test('visualAnalysisEngine computes dHash similarity clusters, Laplacian sharpne
   assert.equal(p4?.mediaType, 'screenshot');
   assert.equal(p4?.isBlurry, false);
 });
+
+test('multi-feature burst sensitivity (vHash + 3x3 spatial grid) and exposure-aware best photo scoring work accurately', () => {
+  // 1. vHash computes 16-char vertical gradient hash
+  const vGrad = new Float32Array(72);
+  for (let y = 0; y < 9; y += 1) {
+    for (let x = 0; x < 8; x += 1) {
+      vGrad[y * 8 + x] = (8 - y) * 28;
+    }
+  }
+  const vHash = computeVHashFromGrayscale(vGrad);
+  assert.equal(vHash, 'ffffffffffffffff');
+
+  // 2. 3x3 spatial color distance & exposure scoring
+  const gridA = '89a89a89a89a89a89a89a89a89a';
+  const gridNear = '89b89a89a89b89a89a89a89a89a';
+  const gridFar = '000000000fff000fff000fff000';
+  assert.ok(spatialColorDistance(gridA, gridNear) < 5);
+  assert.ok(spatialColorDistance(gridA, gridFar) > 90);
+
+  const balancedExp = computeExposureScore(130, 44);
+  const washedOutExp = computeExposureScore(245, 10);
+  assert.ok(balancedExp >= 95);
+  assert.ok(washedOutExp < 45);
+
+  // 3. Best photo scorer rewards balanced exposure when sharpness is close
+  const basePhoto: PhotoItem = {
+    ...SEED_PHOTOS[0],
+    sharpnessScore: 86,
+    isBlurry: false,
+    favorite: false,
+    sizeBytes: 3_200_000,
+    width: 4032,
+    height: 3024,
+  };
+  const scoreBalanced = scorePhotoForBestSelection({ ...basePhoto, exposureScore: 96 });
+  const scoreOverexposed = scorePhotoForBestSelection({ ...basePhoto, exposureScore: 30 });
+  assert.ok(scoreBalanced > scoreOverexposed);
+
+  // 4. Shifted-angle burst shot (same scene 15s apart, higher dHash shift but close 3x3 spatial color grid)
+  const makeShot = (id: string, takenAt: string): PhotoItem => ({
+    ...basePhoto,
+    id,
+    title: id,
+    fileName: `${id}.jpg`,
+    takenAt,
+    similarGroupId: undefined,
+    similarGroupLabel: undefined,
+    similarGroupTime: undefined,
+  });
+
+  const shots = [
+    makeShot('b1', '2026-12-15T12:00:00.000Z'),
+    makeShot('b2', '2026-12-15T12:00:15.000Z'),
+    makeShot('b3', '2026-12-15T12:00:25.000Z'), // unrelated scene
+  ];
+  const featMap: Record<string, VisualFeatureRecord> = {
+    b1: {
+      dHash: 'ffff0000ffff0000',
+      vHash: 'aaaa5555aaaa5555',
+      grid27: gridA,
+      sharpnessScore: 88,
+      exposureScore: 94,
+      r: 135,
+      g: 145,
+      b: 160,
+      lumaStd: 46,
+    },
+    b2: {
+      // 20-bit shift on dHash (angle changed), 18-bit shift on vHash, but very close 3x3 spatial color
+      dHash: '00000000ff0f0000',
+      vHash: '55550a55aaaa5555',
+      grid27: gridNear,
+      sharpnessScore: 84,
+      exposureScore: 88,
+      r: 138,
+      g: 146,
+      b: 158,
+      lumaStd: 44,
+    },
+    b3: {
+      dHash: '0000ffff0000ffff',
+      vHash: '00000000ffffffff',
+      grid27: gridFar,
+      sharpnessScore: 85,
+      exposureScore: 85,
+      r: 30,
+      g: 40,
+      b: 50,
+      lumaStd: 40,
+    },
+  };
+
+  const standardPatches = computeVisualEnrichmentMap(shots, featMap, 'standard');
+  const burstPatches = computeVisualEnrichmentMap(shots, featMap, 'burst');
+
+  assert.equal(standardPatches.b1.similarGroupId, undefined);
+  assert.ok(burstPatches.b1.similarGroupId);
+  assert.equal(burstPatches.b1.similarGroupId, burstPatches.b2.similarGroupId);
+  assert.equal(burstPatches.b3.similarGroupId, undefined);
+});
+
+test('updateEngine builds China HTTPS mirror fallback chains and formats friendly Chinese network errors', () => {
+  const ghUrl = 'https://github.com/alice/eternal-album/releases/latest/download/version.json';
+  const candidates = buildMirrorCandidateUrls(ghUrl);
+  assert.equal(candidates.length, GITHUB_MIRROR_PREFIXES.length + 1);
+  assert.equal(candidates[0], `${GITHUB_MIRROR_PREFIXES[0]}${ghUrl}`);
+  assert.equal(candidates[candidates.length - 1], ghUrl);
+
+  const prefix = extractMirrorPrefix(candidates[1]);
+  assert.equal(prefix, GITHUB_MIRROR_PREFIXES[1]);
+
+  const zipUrl = 'https://github.com/alice/eternal-album/releases/latest/download/web-bundle.zip';
+  const prioritized = applyMirrorPrefixToUrl(zipUrl, prefix);
+  assert.equal(prioritized[0], `${prefix}${zipUrl}`);
+  assert.equal(prioritized[prioritized.length - 1], zipUrl);
+
+  // Non-GitHub custom HTTPS mirrors stay unmodified
+  const customUrl = 'https://cdn.example.com/album/version.json';
+  assert.deepEqual(buildMirrorCandidateUrls(customUrl), [customUrl]);
+
+  // Socket timeout error becomes concise Chinese user message
+  const friendlyTimeout = formatUpdateErrorMessage(
+    new Error('Failed to connect to github.com/20.205.243.166 (port 443) from /10.0.0.1: connect timed out'),
+  );
+  assert.ok(friendlyTimeout.includes('超时'));
+  assert.equal(friendlyTimeout.includes('20.205.243.166'), false);
+
+  const friendly404 = formatUpdateErrorMessage(new Error('HTTP 404 Not Found'));
+  assert.ok(friendly404.includes('未找到'));
+});
+
 
 
 

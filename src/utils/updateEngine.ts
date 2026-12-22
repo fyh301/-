@@ -152,3 +152,86 @@ export function evaluateUpdateDecision(
     manifest: remote,
   };
 }
+
+/**
+ * HTTPS-only mirror prefixes for GitHub Releases so mainland China mobile networks
+ * can check and download OTA/APK updates reliably without requiring a VPN.
+ */
+export const GITHUB_MIRROR_PREFIXES: readonly string[] = [
+  'https://gh-proxy.com/',
+  'https://ghfast.top/',
+  'https://ghproxy.net/',
+];
+
+export function buildMirrorCandidateUrls(rawUrl: string): string[] {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed || !trimmed.toLowerCase().startsWith('https://')) {
+    return [];
+  }
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith('https://github.com/')) {
+    return [
+      ...GITHUB_MIRROR_PREFIXES.map((prefix) => `${prefix}${trimmed}`),
+      trimmed,
+    ];
+  }
+  return [trimmed];
+}
+
+export function extractMirrorPrefix(succeededUrl: string): string {
+  for (const prefix of GITHUB_MIRROR_PREFIXES) {
+    if (succeededUrl.startsWith(prefix)) {
+      return prefix;
+    }
+  }
+  return '';
+}
+
+export function applyMirrorPrefixToUrl(
+  rawUrl: string,
+  preferredPrefix: string,
+): string[] {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed || !trimmed.toLowerCase().startsWith('https://')) {
+    return [];
+  }
+  if (!trimmed.toLowerCase().startsWith('https://github.com/')) {
+    return [trimmed];
+  }
+  const ordered: string[] = [];
+  if (preferredPrefix) {
+    ordered.push(`${preferredPrefix}${trimmed}`);
+  }
+  for (const prefix of GITHUB_MIRROR_PREFIXES) {
+    const candidate = `${prefix}${trimmed}`;
+    if (!ordered.includes(candidate)) {
+      ordered.push(candidate);
+    }
+  }
+  ordered.push(trimmed);
+  return ordered;
+}
+
+export function formatUpdateErrorMessage(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  const lower = raw.toLowerCase();
+  if (
+    lower.includes('failed to connect') ||
+    lower.includes('timed out') ||
+    lower.includes('timeout') ||
+    lower.includes('connectexception') ||
+    lower.includes('econnrefused') ||
+    lower.includes('unable to resolve host') ||
+    lower.includes('unknownhost')
+  ) {
+    return '连接更新服务器超时，已自动尝试全部加速线路均未通，请检查网络后重试';
+  }
+  if (lower.includes('404')) {
+    return '未找到已发布版本（请确认 GitHub 仓库已设为公开且已完成至少一次构建发布）';
+  }
+  if (lower.includes('http ')) {
+    return `更新服务器响应异常（${raw.slice(0, 48)}），请稍后重试`;
+  }
+  return raw ? `更新失败：${raw.slice(0, 60)}` : '检查更新失败，请稍后重试';
+}
+

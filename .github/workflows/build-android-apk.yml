@@ -56,6 +56,7 @@ jobs:
 
       - name: 打包前端热更新压缩包 (web-bundle.zip)
         run: |
+          rm -rf dist/assets/aistudio dist/src
           mkdir -p dist-release
           (cd dist && zip -r -9 ../dist-release/web-bundle.zip .)
           ls -lh dist-release/web-bundle.zip

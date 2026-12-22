@@ -53,6 +53,7 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,jpg,svg,woff,woff2}'],
+          globIgnores: ['assets/aistudio/**', '**/assets/aistudio/**'],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -104,6 +105,11 @@ export default defineConfig(() => {
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+          // Strip AI Studio chat reference attachments from production dist / OTA zip / APK
+          const chatAttachmentsDir = path.resolve(distDir, 'assets/aistudio');
+          if (fs.existsSync(chatAttachmentsDir)) {
+            fs.rmSync(chatAttachmentsDir, {recursive: true, force: true});
           }
         },
       },
