@@ -4,6 +4,7 @@ import type {
   MediaType,
   PhotoItem,
 } from '../types/photo';
+import { detectIsScreenshot } from '../utils/visualAnalysisEngine';
 
 export interface NativeMediaRecord {
   id: string;
@@ -145,11 +146,13 @@ export function mapNativeRecordToPhotoItem(record: NativeMediaRecord): PhotoItem
   const year = String(date.getFullYear());
   const monthNum = date.getMonth() + 1;
   const monthKey = `${year}-${String(monthNum).padStart(2, '0')}`;
-  const isScreenshot =
-    record.mediaType === 'screenshot' ||
-    record.album.toLowerCase().includes('screenshot') ||
-    record.album.includes('截屏') ||
-    record.album.includes('截图');
+  const isScreenshot = detectIsScreenshot({
+    fileName: record.fileName,
+    album: record.album,
+    width: record.width,
+    height: record.height,
+    mediaType: record.mediaType,
+  });
 
   const mediaType: MediaType = isScreenshot ? 'screenshot' : record.mediaType;
   const resolvedThumbUrl = record.thumbUrl

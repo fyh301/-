@@ -1,6 +1,5 @@
 import { useMemo } from 'react';
 import {
-  ArrowDownUp,
   ChevronRight,
   CircleDot,
   Image as ImageIcon,
@@ -51,7 +50,6 @@ interface OrganizeHomeViewProps {
   onToggleSortDirection: () => void;
   onOpenSwipeDeck: (filter: DeckFilter) => void;
   onOpenTrash: () => void;
-  onGoToCompress: () => void;
 }
 
 const MEDIA_TYPE_BUTTONS: Array<{
@@ -150,7 +148,6 @@ export function OrganizeHomeView({
   onToggleSortDirection,
   onOpenSwipeDeck,
   onOpenTrash,
-  onGoToCompress,
 }: OrganizeHomeViewProps) {
   const filterDesc = useMemo(
     () => describeOrganizeFilter(organizeFilter),
@@ -168,24 +165,19 @@ export function OrganizeHomeView({
       : 0;
 
   return (
-    <div className="max-w-7xl mx-auto px-4 md:px-8 pt-4 md:pt-7 pb-24 md:pb-12 space-y-5 md:space-y-6">
-      {/* Top Floating Control Strip: Pending Compress | 日期 相簿 随机 | Trash */}
-      <div className="flex items-center justify-between gap-2.5 sm:gap-4">
-        <button
-          type="button"
-          onClick={onGoToCompress}
-          aria-label={`前往压缩，待瘦身 ${stats.uncompressedCount} 项`}
-          className="frost-card min-h-[44px] px-3.5 py-2 rounded-full inline-flex items-center gap-1.5 text-sm font-semibold text-[#101828] dark:text-[#F0F6FC] hover:border-[#1677FF]/50 transition-all shrink-0"
-        >
-          <ArrowDownUp className="w-4 h-4 text-[#101828] dark:text-[#93C5FD]" aria-hidden="true" />
-          <span className="font-mono-num">{stats.uncompressedCount}</span>
-        </button>
+    <div className="max-w-7xl mx-auto px-3.5 sm:px-4 md:px-8 pt-3.5 md:pt-7 pb-28 md:pb-12 space-y-5 md:space-y-6 overflow-x-clip">
+      {/* Top Floating Control Strip: 日期 相簿 随机 | Trash (balanced & overflow-safe on 360dp phones) */}
+      <div className="flex items-center justify-between gap-2 sm:gap-4 min-w-0">
+        <div
+          className="flex-1 max-w-[36px] sm:max-w-[72px] shrink"
+          aria-hidden="true"
+        />
 
         {/* Center 3-segment mode pill: 日期 | 相簿 | 随机 */}
         <div
           role="tablist"
           aria-label="整理模式切换"
-          className="frost-card p-1 rounded-full inline-flex items-center gap-1"
+          className="frost-card p-1 rounded-full inline-flex items-center gap-0.5 sm:gap-1 min-w-0"
         >
           {(
             [
@@ -202,7 +194,7 @@ export function OrganizeHomeView({
                 role="tab"
                 aria-selected={active}
                 onClick={() => onChangeSubMode(item.id)}
-                className={`min-h-[40px] px-3.5 sm:px-5 py-1.5 rounded-full text-sm font-semibold whitespace-nowrap transition-all ${
+                className={`min-h-[38px] sm:min-h-[40px] px-3.5 sm:px-5 py-1.5 rounded-full text-sm font-semibold whitespace-nowrap transition-all ${
                   active
                     ? 'bg-[#E5ECF5] dark:bg-[#263242] text-[#101828] dark:text-white shadow-xs'
                     : 'text-[#526071] dark:text-[#9AA6B2] hover:text-[#101828] dark:hover:text-white'
@@ -218,7 +210,7 @@ export function OrganizeHomeView({
           type="button"
           onClick={onOpenTrash}
           aria-label={`打开回收站，当前 ${stats.trashedCount} 项`}
-          className="frost-card min-h-[44px] px-3.5 py-2 rounded-full inline-flex items-center gap-1.5 text-sm font-semibold text-[#101828] dark:text-[#F0F6FC] hover:border-[#E53945]/50 transition-all shrink-0"
+          className="frost-card min-h-[42px] px-3 sm:px-3.5 py-2 rounded-full inline-flex items-center gap-1.5 text-sm font-semibold text-[#101828] dark:text-[#F0F6FC] hover:border-[#E53945]/50 transition-all shrink-0"
         >
           <Trash2
             className={`w-4 h-4 ${
@@ -239,7 +231,7 @@ export function OrganizeHomeView({
         {/* Progress Frosted Card */}
         <section
           aria-label="相册整理总进度"
-          className="frost-card rounded-[28px] p-4 sm:p-6 flex flex-col justify-between gap-4"
+          className="frost-card rounded-[28px] p-3.5 sm:p-6 flex flex-col justify-between gap-4 min-w-0"
         >
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-baseline gap-0.5 shrink-0">
@@ -290,101 +282,99 @@ export function OrganizeHomeView({
             )}
           </div>
 
-          {/* 7 Filter Icons (All + 4 Multi-Select Types + 2 Exclusions) + Right Sort Button — always 1 clean row */}
-          <div className="flex items-center justify-between gap-1.5 sm:gap-2 pt-0.5">
-            <div
-              role="group"
-              aria-label="筛选条件（支持单选与复选）"
-              className="flex items-center gap-1.5 sm:gap-2 flex-nowrap"
+          {/* 7 Filter Icons (All + 4 Multi-Select Types + 2 Exclusions) + Right Sort Button — responsive 8-col fit */}
+          <div
+            role="group"
+            aria-label="筛选条件与排序"
+            className="grid grid-cols-8 gap-1 sm:flex sm:items-center sm:justify-between sm:gap-2 pt-0.5"
+          >
+            {/* Icon 1: 全部照片 (Blue ONLY when pure unfiltered; click resets all filters) */}
+            <button
+              type="button"
+              data-testid="filter-all"
+              aria-pressed={pureAll}
+              aria-label="全部照片（清空筛选）"
+              title="全部照片（清空所有筛选）"
+              onClick={() => onChangeOrganizeFilter(DEFAULT_ORGANIZE_FILTER)}
+              className={`w-full aspect-square max-w-[36px] sm:w-10 sm:h-10 sm:max-w-none mx-auto sm:mx-0 rounded-full flex items-center justify-center shrink-0 transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1677FF] ${
+                pureAll
+                  ? 'bg-[#DCEBFF] dark:bg-[#1677FF]/25 text-[#1677FF]'
+                  : 'bg-[#E9EFF7] dark:bg-white/8 text-[#101828] dark:text-[#B8C4D0] hover:bg-[#DDE7F4] dark:hover:bg-white/14'
+              }`}
             >
-              {/* Icon 1: 全部照片 (Blue ONLY when pure unfiltered; click resets all filters) */}
-              <button
-                type="button"
-                data-testid="filter-all"
-                aria-pressed={pureAll}
-                aria-label="全部照片（清空筛选）"
-                title="全部照片（清空所有筛选）"
-                onClick={() => onChangeOrganizeFilter(DEFAULT_ORGANIZE_FILTER)}
-                className={`w-[34px] h-[34px] sm:w-10 sm:h-10 rounded-full flex items-center justify-center shrink-0 transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1677FF] ${
-                  pureAll
-                    ? 'bg-[#DCEBFF] dark:bg-[#1677FF]/25 text-[#1677FF]'
-                    : 'bg-[#E9EFF7] dark:bg-white/8 text-[#101828] dark:text-[#B8C4D0] hover:bg-[#DDE7F4] dark:hover:bg-white/14'
-                }`}
-              >
-                <Layers className="w-[17px] h-[17px] sm:w-[18px] sm:h-[18px]" aria-hidden="true" />
-              </button>
+              <Layers className="w-4 h-4 sm:w-[18px] sm:h-[18px]" aria-hidden="true" />
+            </button>
 
-              {/* Icons 2-5: 照片 / 实况照片 / 视频 / 截屏 (Independent multi-select or single-select) */}
-              {MEDIA_TYPE_BUTTONS.map(({ type, label, Icon }) => {
-                const active = organizeFilter.mediaTypes.includes(type);
-                return (
-                  <button
-                    key={type}
-                    type="button"
-                    data-testid={`filter-type-${type}`}
-                    aria-pressed={active}
-                    aria-label={label}
-                    title={`${label}（可单选或复选）`}
-                    onClick={() =>
-                      onChangeOrganizeFilter((prev) =>
-                        toggleOrganizeMediaType(prev, type),
-                      )
-                    }
-                    className={`w-[34px] h-[34px] sm:w-10 sm:h-10 rounded-full flex items-center justify-center shrink-0 transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1677FF] ${
-                      active
-                        ? 'bg-[#DCEBFF] dark:bg-[#1677FF]/25 text-[#1677FF]'
-                        : 'bg-[#E9EFF7] dark:bg-white/8 text-[#101828] dark:text-[#B8C4D0] hover:bg-[#DDE7F4] dark:hover:bg-white/14'
-                    }`}
-                  >
-                    <Icon className="w-[17px] h-[17px] sm:w-[18px] sm:h-[18px]" aria-hidden="true" />
-                  </button>
-                );
-              })}
+            {/* Icons 2-5: 照片 / 实况照片 / 视频 / 截屏 (Independent multi-select or single-select) */}
+            {MEDIA_TYPE_BUTTONS.map(({ type, label, Icon }) => {
+              const active = organizeFilter.mediaTypes.includes(type);
+              return (
+                <button
+                  key={type}
+                  type="button"
+                  data-testid={`filter-type-${type}`}
+                  aria-pressed={active}
+                  aria-label={label}
+                  title={`${label}（可单选或复选）`}
+                  onClick={() =>
+                    onChangeOrganizeFilter((prev) =>
+                      toggleOrganizeMediaType(prev, type),
+                    )
+                  }
+                  className={`w-full aspect-square max-w-[36px] sm:w-10 sm:h-10 sm:max-w-none mx-auto sm:mx-0 rounded-full flex items-center justify-center shrink-0 transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1677FF] ${
+                    active
+                      ? 'bg-[#DCEBFF] dark:bg-[#1677FF]/25 text-[#1677FF]'
+                      : 'bg-[#E9EFF7] dark:bg-white/8 text-[#101828] dark:text-[#B8C4D0] hover:bg-[#DDE7F4] dark:hover:bg-white/14'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 sm:w-[18px] sm:h-[18px]" aria-hidden="true" />
+                </button>
+              );
+            })}
 
-              {/* Icon 6: 不在相簿中 (Independent red exclusion toggle) */}
-              <button
-                type="button"
-                data-testid="filter-exclude-album"
-                aria-pressed={organizeFilter.excludeInAlbum}
-                aria-label="不在相簿中"
-                title="不在相簿中（排除已归入自建相簿的项）"
-                onClick={() =>
-                  onChangeOrganizeFilter((prev) => ({
-                    ...prev,
-                    excludeInAlbum: !prev.excludeInAlbum,
-                  }))
-                }
-                className={`w-[34px] h-[34px] sm:w-10 sm:h-10 rounded-full flex items-center justify-center shrink-0 transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E53945] ${
-                  organizeFilter.excludeInAlbum
-                    ? 'bg-[#FCE3E5] dark:bg-[#E53945]/25 text-[#DC2626] dark:text-[#F87171]'
-                    : 'bg-[#E9EFF7] dark:bg-white/8 text-[#101828] dark:text-[#B8C4D0] hover:bg-[#DDE7F4] dark:hover:bg-white/14'
-                }`}
-              >
-                <ExcludeAlbumIcon className="w-[17px] h-[17px] sm:w-[18px] sm:h-[18px]" />
-              </button>
+            {/* Icon 6: 不在相簿中 (Independent red exclusion toggle) */}
+            <button
+              type="button"
+              data-testid="filter-exclude-album"
+              aria-pressed={organizeFilter.excludeInAlbum}
+              aria-label="不在相簿中"
+              title="不在相簿中（排除已归入自建相簿的项）"
+              onClick={() =>
+                onChangeOrganizeFilter((prev) => ({
+                  ...prev,
+                  excludeInAlbum: !prev.excludeInAlbum,
+                }))
+              }
+              className={`w-full aspect-square max-w-[36px] sm:w-10 sm:h-10 sm:max-w-none mx-auto sm:mx-0 rounded-full flex items-center justify-center shrink-0 transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E53945] ${
+                organizeFilter.excludeInAlbum
+                  ? 'bg-[#FCE3E5] dark:bg-[#E53945]/25 text-[#DC2626] dark:text-[#F87171]'
+                  : 'bg-[#E9EFF7] dark:bg-white/8 text-[#101828] dark:text-[#B8C4D0] hover:bg-[#DDE7F4] dark:hover:bg-white/14'
+              }`}
+            >
+              <ExcludeAlbumIcon className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+            </button>
 
-              {/* Icon 7: 不在个人收藏中 (Independent red exclusion toggle) */}
-              <button
-                type="button"
-                data-testid="filter-exclude-favorite"
-                aria-pressed={organizeFilter.excludeFavorite}
-                aria-label="不在个人收藏中"
-                title="不在个人收藏中（排除已收藏的项）"
-                onClick={() =>
-                  onChangeOrganizeFilter((prev) => ({
-                    ...prev,
-                    excludeFavorite: !prev.excludeFavorite,
-                  }))
-                }
-                className={`w-[34px] h-[34px] sm:w-10 sm:h-10 rounded-full flex items-center justify-center shrink-0 transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E53945] ${
-                  organizeFilter.excludeFavorite
-                    ? 'bg-[#FCE3E5] dark:bg-[#E53945]/25 text-[#DC2626] dark:text-[#F87171]'
-                    : 'bg-[#E9EFF7] dark:bg-white/8 text-[#101828] dark:text-[#B8C4D0] hover:bg-[#DDE7F4] dark:hover:bg-white/14'
-                }`}
-              >
-                <ExcludeFavoriteIcon className="w-[17px] h-[17px] sm:w-[18px] sm:h-[18px]" />
-              </button>
-            </div>
+            {/* Icon 7: 不在个人收藏中 (Independent red exclusion toggle) */}
+            <button
+              type="button"
+              data-testid="filter-exclude-favorite"
+              aria-pressed={organizeFilter.excludeFavorite}
+              aria-label="不在个人收藏中"
+              title="不在个人收藏中（排除已收藏的项）"
+              onClick={() =>
+                onChangeOrganizeFilter((prev) => ({
+                  ...prev,
+                  excludeFavorite: !prev.excludeFavorite,
+                }))
+              }
+              className={`w-full aspect-square max-w-[36px] sm:w-10 sm:h-10 sm:max-w-none mx-auto sm:mx-0 rounded-full flex items-center justify-center shrink-0 transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E53945] ${
+                organizeFilter.excludeFavorite
+                  ? 'bg-[#FCE3E5] dark:bg-[#E53945]/25 text-[#DC2626] dark:text-[#F87171]'
+                  : 'bg-[#E9EFF7] dark:bg-white/8 text-[#101828] dark:text-[#B8C4D0] hover:bg-[#DDE7F4] dark:hover:bg-white/14'
+              }`}
+            >
+              <ExcludeFavoriteIcon className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+            </button>
 
             {/* Far-right Sort Direction Toggle Button (≡) */}
             <button
@@ -397,13 +387,13 @@ export function OrganizeHomeView({
                   : '当前按时间正序，点击切换为倒序'
               }
               title={sortDirection === 'desc' ? '时间倒序（最新在前）' : '时间正序（最早在前）'}
-              className={`w-[34px] h-[34px] sm:w-10 sm:h-10 rounded-full flex items-center justify-center shrink-0 transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1677FF] ${
+              className={`w-full aspect-square max-w-[36px] sm:w-10 sm:h-10 sm:max-w-none mx-auto sm:mx-0 rounded-full flex items-center justify-center shrink-0 transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1677FF] ${
                 sortDirection === 'asc'
                   ? 'bg-[#DCEBFF] dark:bg-[#1677FF]/25 text-[#1677FF]'
                   : 'bg-[#E9EFF7] dark:bg-white/8 text-[#101828] dark:text-[#B8C4D0] hover:bg-[#DDE7F4] dark:hover:bg-white/14'
               }`}
             >
-              <ListFilter className="w-[17px] h-[17px] sm:w-[18px] sm:h-[18px]" aria-hidden="true" />
+              <ListFilter className="w-4 h-4 sm:w-[18px] sm:h-[18px]" aria-hidden="true" />
             </button>
           </div>
         </section>

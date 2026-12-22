@@ -13,6 +13,15 @@ import {
   resolveManifestUrl,
 } from './updateEngine.ts';
 import {
+  applyVisualEnrichmentToPhotos,
+  computeDHashFromGrayscale,
+  computeLaplacianSharpnessFromGrayscale,
+  computeVisualEnrichmentMap,
+  detectIsScreenshot,
+  hammingDistanceHex,
+  type VisualFeatureRecord,
+} from './visualAnalysisEngine.ts';
+import {
   applyCompressionResults,
   applySwipeDecision,
   batchKeepPhotos,
@@ -508,5 +517,147 @@ test('updateEngine resolves GitHub release URLs, validates HTTPS manifests, and 
   assert.equal(apkDecision.kind, 'apk');
   assert.equal(apkDecision.sizeBytes, 21_500_000);
 });
+
+test('detectIsScreenshot catches historical, cross-brand, migrated PNG, and scrolling screenshots without false positives on camera photos', () => {
+  // Standard Android/Chinese folder & filenames
+  assert.equal(
+    detectIsScreenshot({ fileName: 'Screenshot_20261201.jpg', album: 'Screenshots', width: 1260, height: 2800 }),
+    true,
+  );
+  assert.equal(
+    detectIsScreenshot({ fileName: 'IMG_999.jpg', album: '屏幕截图', width: 1080, height: 2400 }),
+    true,
+  );
+  // Old vivo/OPPO legacy screenshot moved into Camera/互传
+  assert.equal(
+    detectIsScreenshot({ fileName: 'S20230512-143022.jpg', album: '互传', width: 1080, height: 2340 }),
+    true,
+  );
+  // Migrated iPhone PNG screenshot inside DCIM / Camera / WeChat
+  assert.equal(
+    detectIsScreenshot({ fileName: 'IMG_4821.PNG', album: 'Camera', width: 1170, height: 2532 }),
+    true,
+  );
+  // Migrated JPG screenshot from another phone (Xiaomi/vivo 1.5K) renamed by WeChat
+  assert.equal(
+    detectIsScreenshot({ fileName: 'mmexport1712345678901.jpg', album: 'WeiXin', width: 1220, height: 2712 }),
+    true,
+  );
+  // Stitched scrolling screenshot with exact phone width
+  assert.equal(
+    detectIsScreenshot({ fileName: 'long_bill.jpg', album: 'DCIM', width: 1260, height: 6800 }),
+    true,
+  );
+
+  // Negative cases: regular 4:3 / 3:2 / 1:1 camera photos and videos MUST NOT be flagged as screenshots
+  assert.equal(
+    detectIsScreenshot({ fileName: 'IMG_20261201_142010.jpg', album: 'Camera', width: 4032, height: 3024 }),
+    false,
+  );
+  assert.equal(
+    detectIsScreenshot({ fileName: 'IMG_20261201_142011.jpg', album: 'Camera', width: 3072, height: 4096 }),
+    false,
+  );
+  assert.equal(
+    detectIsScreenshot({ fileName: 'IMG_20261201_142012.jpg', album: 'Camera', width: 1080, height: 1080 }),
+    false,
+  );
+  assert.equal(
+    detectIsScreenshot({ fileName: 'Screenshot_video.mp4', album: 'Screenshots', width: 1080, height: 2400, mediaType: 'video' }),
+    false,
+  );
+});
+
+test('visualAnalysisEngine computes dHash similarity clusters, Laplacian sharpness/blur scores, and enriches native photos', () => {
+  // 1. dHash & Hamming distance
+  const gradA = new Float32Array(72);
+  const gradB = new Float32Array(72);
+  const gradC = new Float32Array(72);
+  for (let y = 0; y < 8; y += 1) {
+    for (let x = 0; x < 9; x += 1) {
+      gradA[y * 9 + x] = (8 - x) * 28 + y * 2;
+      gradB[y * 9 + x] = (8 - x) * 27 + y * 2;
+      gradC[y * 9 + x] = x * 28 + (7 - y) * 2;
+    }
+  }
+  const hashA = computeDHashFromGrayscale(gradA);
+  const hashB = computeDHashFromGrayscale(gradB);
+  const hashC = computeDHashFromGrayscale(gradC);
+  assert.equal(hashA.length, 16);
+  assert.equal(hammingDistanceHex(hashA, hashB), 0);
+  assert.equal(hammingDistanceHex(hashA, hashC), 64);
+
+  // 2. Laplacian sharpness: crisp checkerboard vs smooth blurry gradient
+  const size = 64;
+  const sharpImg = new Float32Array(size * size);
+  const blurryImg = new Float32Array(size * size);
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      sharpImg[y * size + x] = ((x + y) % 2 === 0 ? 220 : 40);
+      blurryImg[y * size + x] = 100 + Math.sin(x / 10) * 18 + Math.cos(y / 10) * 18;
+    }
+  }
+  const sharpRes = computeLaplacianSharpnessFromGrayscale(sharpImg, size);
+  const blurryRes = computeLaplacianSharpnessFromGrayscale(blurryImg, size);
+  assert.ok(sharpRes.sharpnessScore >= 80, `Expected sharp score >= 80, got ${sharpRes.sharpnessScore}`);
+  assert.ok(blurryRes.sharpnessScore < 40, `Expected blurry score < 40, got ${blurryRes.sharpnessScore}`);
+
+  // 3. Visual enrichment clusters burst shots & cross-date duplicates, flags blurry camera shot, excludes screenshots from blur
+  const makePhoto = (id: string, overrides: Partial<PhotoItem>): PhotoItem => ({
+    id,
+    title: id,
+    fileName: `${id}.jpg`,
+    mediaType: 'photo',
+    takenAt: '2026-12-10T10:00:00.000Z',
+    yearKey: '2026',
+    monthKey: '2026-12',
+    monthNumberLabel: '12月',
+    monthLabel: '2026年12月',
+    album: 'Camera',
+    sizeBytes: 3_000_000,
+    originalSizeBytes: 3_000_000,
+    width: 3000,
+    height: 4000,
+    location: '本机系统相册',
+    device: 'Android MediaStore',
+    sharpnessScore: 86,
+    isScreenshot: false,
+    isBlurry: false,
+    status: 'unreviewed',
+    favorite: false,
+    ...overrides,
+  });
+
+  const photos: PhotoItem[] = [
+    makePhoto('p1', { takenAt: '2026-12-10T10:00:00.000Z' }),
+    makePhoto('p2', { takenAt: '2026-12-10T10:00:04.000Z' }), // burst shot of p1
+    makePhoto('p3', { takenAt: '2026-11-01T08:00:00.000Z' }), // distinct blurry photo
+    makePhoto('p4', { fileName: 'IMG_9001.PNG', width: 1170, height: 2532 }), // migrated iPhone screenshot
+  ];
+
+  const features: Record<string, VisualFeatureRecord> = {
+    p1: { dHash: 'ffff0000ffff0000', sharpnessScore: 91, r: 120, g: 130, b: 140, lumaStd: 48 },
+    p2: { dHash: 'fffe0000ffff0000', sharpnessScore: 76, r: 122, g: 129, b: 138, lumaStd: 46 },
+    p3: { dHash: '0f0f0f0f0f0f0f0f', sharpnessScore: 22, r: 60, g: 70, b: 80, lumaStd: 22 },
+    p4: { dHash: '1111222233334444', sharpnessScore: 20, r: 240, g: 240, b: 240, lumaStd: 18 },
+  };
+
+  const patches = computeVisualEnrichmentMap(photos, features);
+  const enriched = applyVisualEnrichmentToPhotos(photos, patches);
+
+  const clusters = groupSimilarPhotos(enriched);
+  assert.equal(clusters.length, 1);
+  assert.equal(clusters[0].photos.length, 2);
+  assert.equal(clusters[0].bestPhotoId, 'p1');
+
+  const p3 = enriched.find((p) => p.id === 'p3');
+  const p4 = enriched.find((p) => p.id === 'p4');
+  assert.equal(p3?.isBlurry, true);
+  assert.equal(p3?.sharpnessScore, 22);
+  assert.equal(p4?.isScreenshot, true);
+  assert.equal(p4?.mediaType, 'screenshot');
+  assert.equal(p4?.isBlurry, false);
+});
+
 
 

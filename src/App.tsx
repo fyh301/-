@@ -35,6 +35,15 @@ import {
   type LocalVersionInfo,
   type UpdateDecision,
 } from './utils/updateEngine';
+import {
+  applyVisualEnrichmentToPhotos,
+  clearVisualFeatureCache,
+  computeVisualEnrichmentMap,
+  loadVisualFeatureCache,
+  runIncrementalVisualAnalysis,
+  type VisualAnalysisProgress,
+  type VisualFeatureRecord,
+} from './utils/visualAnalysisEngine';
 import { SEED_PHOTOS } from './data/seedPhotos';
 import type {
   AppPreferences,
@@ -309,6 +318,8 @@ export default function App() {
   const [updateProgress, setUpdateProgress] =
     useState<UpdateDownloadProgressEvent | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
+  const [visualAnalysisProgress, setVisualAnalysisProgress] =
+    useState<VisualAnalysisProgress | null>(null);
   const isOnline = useOnlineStatus();
   const isNativeAndroid = isAndroidNativeRuntime();
 
@@ -319,6 +330,12 @@ export default function App() {
     isNativeAndroid ? loadNativeOverlay() : EMPTY_NATIVE_OVERLAY,
   );
   const persistTimerRef = useRef<number | null>(null);
+  const visualFeaturesRef = useRef<Record<string, VisualFeatureRecord>>(
+    isNativeAndroid ? loadVisualFeatureCache() : {},
+  );
+  const visualAbortRef = useRef<AbortController | null>(null);
+  const photosSnapshotRef = useRef<PhotoItem[]>(library.photos);
+  photosSnapshotRef.current = library.photos;
 
   // Persist state: compact overlay on Android APK (supports 10,000+ photos without 5MB quota overflow), full state on Web
   useEffect(() => {
@@ -772,6 +789,99 @@ export default function App() {
     void handleScanNativeGallery();
   }, [handleScanNativeGallery, isNativeAndroid]);
 
+  const startVisualAnalysis = useCallback(
+    async (forceReset: boolean) => {
+      const currentPhotos = photosSnapshotRef.current;
+      if (currentPhotos.length === 0) return;
+
+      if (visualAbortRef.current) {
+        visualAbortRef.current.abort();
+      }
+      const controller = new AbortController();
+      visualAbortRef.current = controller;
+
+      if (forceReset) {
+        clearVisualFeatureCache();
+        visualFeaturesRef.current = {};
+      }
+
+      const applyFeatures = (features: Record<string, VisualFeatureRecord>) => {
+        setLibrary((prev) => {
+          const patches = computeVisualEnrichmentMap(prev.photos, features);
+          const enriched = applyVisualEnrichmentToPhotos(prev.photos, patches);
+          if (enriched === prev.photos) return prev;
+          return { ...prev, photos: enriched };
+        });
+      };
+
+      // Immediately apply any cached visual features + cross-brand screenshot detection
+      if (Object.keys(visualFeaturesRef.current).length > 0 || isNativeAndroid) {
+        applyFeatures(visualFeaturesRef.current);
+      }
+
+      setVisualAnalysisProgress({
+        analyzed: Object.keys(visualFeaturesRef.current).length,
+        total: currentPhotos.filter(
+          (p) =>
+            (p.status === 'unreviewed' || p.status === 'kept') &&
+            p.mediaType !== 'video',
+        ).length,
+        running: true,
+      });
+
+      try {
+        const finalFeatures = await runIncrementalVisualAnalysis({
+          photos: currentPhotos,
+          existingFeatures: visualFeaturesRef.current,
+          signal: controller.signal,
+          concurrency: isNativeAndroid ? 6 : 4,
+          flushEvery: isNativeAndroid ? 24 : 12,
+          onProgress: ({ analyzed, total, features, done }) => {
+            if (controller.signal.aborted) return;
+            visualFeaturesRef.current = features;
+            setVisualAnalysisProgress({ analyzed, total, running: !done });
+            applyFeatures(features);
+          },
+        });
+        if (!controller.signal.aborted) {
+          visualFeaturesRef.current = finalFeatures;
+          setVisualAnalysisProgress((prev) =>
+            prev ? { ...prev, running: false } : null,
+          );
+        }
+      } catch {
+        if (!controller.signal.aborted) {
+          setVisualAnalysisProgress((prev) =>
+            prev ? { ...prev, running: false } : null,
+          );
+        }
+      }
+    },
+    [isNativeAndroid],
+  );
+
+  // Run real visual similarity & blur analysis automatically when entering 智能清理 on Android APK
+  useEffect(() => {
+    if (activeTab !== 'smart') {
+      if (visualAbortRef.current) {
+        visualAbortRef.current.abort();
+        visualAbortRef.current = null;
+        setVisualAnalysisProgress((prev) =>
+          prev ? { ...prev, running: false } : null,
+        );
+      }
+      return;
+    }
+    if (!isNativeAndroid || isScanningGallery) return;
+    void startVisualAnalysis(false);
+    return () => {
+      if (visualAbortRef.current) {
+        visualAbortRef.current.abort();
+        visualAbortRef.current = null;
+      }
+    };
+  }, [activeTab, isNativeAndroid, isScanningGallery, startVisualAnalysis]);
+
   // Sync native updater version status (nativeVersion + active OTA webVersion) on Android startup
   useEffect(() => {
     if (!isNativeAndroid) return;
@@ -996,7 +1106,7 @@ export default function App() {
   );
 
   return (
-    <div className="min-h-screen flex flex-col">
+    <div className="min-h-screen flex flex-col overflow-x-clip">
       <TopNav
         activeTab={activeTab}
         onSelectTab={handleSelectTab}
@@ -1008,7 +1118,7 @@ export default function App() {
         hideOnMobile={isImmersiveSubView}
       />
 
-      <main className="flex-1">
+      <main className="flex-1 min-w-0">
         {isScanningGallery && (
           <div className="max-w-7xl mx-auto px-4 md:px-8 pt-3">
             <div
@@ -1130,7 +1240,6 @@ export default function App() {
               }
               onOpenSwipeDeck={handleOpenSwipeDeck}
               onOpenTrash={() => setTrashOpen(true)}
-              onGoToCompress={() => handleSelectTab('compress')}
             />
           )
         ) : activeTab === 'smart' ? (
@@ -1145,6 +1254,10 @@ export default function App() {
             screenshotPhotos={screenshotPhotos}
             largePhotos={largePhotos}
             showGridFileSize={preferences.gridShowFileSize === 'all'}
+            visualAnalysisProgress={visualAnalysisProgress}
+            onReanalyze={() => {
+              void startVisualAnalysis(true);
+            }}
             onBatchTrash={handleBatchTrash}
             onInspect={(photo) => setInspectedPhotoId(photo.id)}
           />

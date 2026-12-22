@@ -15,6 +15,11 @@
     background-color: #ffffff;
     color: #101828;
     -webkit-tap-highlight-color: transparent;
+    overflow-x: clip;
+  }
+
+  body {
+    overflow-x: clip;
   }
 
   /* Soft Sakura Pink Theme (浅粉樱花) */

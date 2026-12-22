@@ -24,6 +24,7 @@ import {
   pickSmartBestPhotoIds,
   SHORT_CLIP_MAX_SECONDS,
 } from '../utils/photoEngine';
+import type { VisualAnalysisProgress } from '../utils/visualAnalysisEngine';
 import { PhotoMedia } from './PhotoMedia';
 
 interface SmartCleanViewProps {
@@ -37,6 +38,8 @@ interface SmartCleanViewProps {
   screenshotPhotos: PhotoItem[];
   largePhotos: PhotoItem[];
   showGridFileSize?: boolean;
+  visualAnalysisProgress?: VisualAnalysisProgress | null;
+  onReanalyze?: () => void;
   onBatchTrash: (photoIds: string[]) => void;
   onInspect: (photo: PhotoItem) => void;
 }
@@ -198,6 +201,8 @@ export function SmartCleanView({
   screenshotPhotos,
   largePhotos,
   showGridFileSize = false,
+  visualAnalysisProgress = null,
+  onReanalyze,
   onBatchTrash,
   onInspect,
 }: SmartCleanViewProps) {
@@ -207,7 +212,11 @@ export function SmartCleanView({
   const [showBestModal, setShowBestModal] = useState(false);
   const [sortDesc, setSortDesc] = useState(true);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [detailRenderLimit, setDetailRenderLimit] = useState(90);
   const analyzeTimerRef = useRef<number | null>(null);
+
+  const isVisualRunning = Boolean(visualAnalysisProgress?.running);
+  const effectiveAnalyzing = isAnalyzing || isVisualRunning;
 
   useEffect(() => {
     return () => {
@@ -221,6 +230,7 @@ export function SmartCleanView({
     setSmartIdentified(false);
     setShowBestModal(false);
     setSortDesc(true);
+    setDetailRenderLimit(90);
   }, [detailCategory]);
 
   // Filter out items the user explicitly clicked "保留全部 / 跳过" on
@@ -289,9 +299,13 @@ export function SmartCleanView({
   );
 
   const handleReanalyze = () => {
-    if (isAnalyzing) return;
-    setIsAnalyzing(true);
+    if (effectiveAnalyzing) return;
     setDismissedIds(new Set());
+    if (onReanalyze) {
+      onReanalyze();
+      return;
+    }
+    setIsAnalyzing(true);
     analyzeTimerRef.current = window.setTimeout(() => {
       setIsAnalyzing(false);
     }, 650);
@@ -300,6 +314,15 @@ export function SmartCleanView({
   // ==================== VIEW 1: 智能清理一级首页 (Hub) ====================
   if (!detailCategory) {
     const reclaimableDisplay = splitBytesDisplay(healthReport.reclaimableBytes);
+    const analysisPercent =
+      visualAnalysisProgress && visualAnalysisProgress.total > 0
+        ? Math.min(
+            100,
+            Math.round(
+              (visualAnalysisProgress.analyzed / visualAnalysisProgress.total) * 100,
+            ),
+          )
+        : 0;
 
     const flatSuggestions: Array<{
       id: Exclude<SmartCategory, 'similar'>;
@@ -325,7 +348,7 @@ export function SmartCleanView({
       {
         id: 'screenshot',
         title: '屏幕截图',
-        subtitle: `${visibleScreenshots.length} 张 · 临时截图与账单`,
+        subtitle: `${visibleScreenshots.length} 张 · 含历史与跨机型截屏`,
         bytes: screenshotBytes,
         items: visibleScreenshots,
       },
@@ -350,15 +373,21 @@ export function SmartCleanView({
             type="button"
             data-testid="smart-reanalyze-btn"
             onClick={handleReanalyze}
-            disabled={isAnalyzing}
+            disabled={effectiveAnalyzing}
             className="frost-card min-h-[40px] px-3.5 py-1.5 rounded-full inline-flex items-center gap-1.5 text-xs md:text-sm font-semibold text-[#101828] dark:text-[#F0F6FC] hover:border-[#14B8A6]/60 transition-all shrink-0 disabled:opacity-75"
           >
-            {isAnalyzing ? (
+            {effectiveAnalyzing ? (
               <Loader2 className="w-4 h-4 text-[#14B8A6] animate-spin" aria-hidden="true" />
             ) : (
               <CheckCircle2 className="w-4 h-4 text-[#14B8A6]" aria-hidden="true" />
             )}
-            <span>{isAnalyzing ? '分析中…' : '重新分析'}</span>
+            <span>
+              {isVisualRunning && visualAnalysisProgress && visualAnalysisProgress.total > 0
+                ? `分析中 ${analysisPercent}%`
+                : effectiveAnalyzing
+                  ? '分析中…'
+                  : '重新分析'}
+            </span>
           </button>
         </div>
 
@@ -385,16 +414,38 @@ export function SmartCleanView({
                 </span>
               </div>
               <p className="text-xs md:text-sm text-[#526071] dark:text-[#9AA6B2] pt-0.5">
-                {isAnalyzing ? '正在重新扫描图库与相似分组…' : healthReport.healthSummary}
+                {isVisualRunning && visualAnalysisProgress && visualAnalysisProgress.total > 0
+                  ? `正在深度分析相似画面与清晰度 (${visualAnalysisProgress.analyzed.toLocaleString()}/${visualAnalysisProgress.total.toLocaleString()})`
+                  : effectiveAnalyzing
+                    ? '正在重新扫描图库与相似分组…'
+                    : healthReport.healthSummary}
               </p>
             </div>
 
             <HealthScoreDial
               score={healthReport.healthScore}
               grade={healthReport.healthGrade}
-              analyzing={isAnalyzing}
+              analyzing={effectiveAnalyzing}
             />
           </div>
+
+          {isVisualRunning && visualAnalysisProgress && visualAnalysisProgress.total > 0 && (
+            <div
+              data-testid="smart-visual-progress"
+              className="space-y-1.5"
+            >
+              <div className="flex items-center justify-between text-[11px] font-medium text-[#0D9488] dark:text-[#2DD4BF]">
+                <span>边扫边出结果，可随时点击下方卡片清理</span>
+                <span className="font-mono-num">{analysisPercent}%</span>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-[#DCE9F8] dark:bg-white/10 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-[#14B8A6] to-[#2563EB] transition-all duration-200"
+                  style={{ width: `${Math.max(2, analysisPercent)}%` }}
+                />
+              </div>
+            </div>
+          )}
 
           <div className="grid grid-cols-3 divide-x divide-[#DCE6F2]/80 dark:divide-white/10 pt-3 border-t border-[#DCE6F2]/70 dark:border-white/10 text-center">
             <div className="px-2">
@@ -459,7 +510,9 @@ export function SmartCleanView({
                 <span>
                   {visibleSimilarClusters.length > 0
                     ? formatBytes(similarReclaimableBytes)
-                    : '无需清理'}
+                    : isVisualRunning
+                      ? '识别中…'
+                      : '无需清理'}
                 </span>
                 <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
               </span>
@@ -516,7 +569,11 @@ export function SmartCleanView({
                 </div>
                 <span className="px-3 py-1 rounded-full bg-[#E6FAF5] dark:bg-[#14B8A6]/20 text-[#0D9488] dark:text-[#2DD4BF] text-xs font-bold font-mono-num inline-flex items-center gap-0.5 shrink-0">
                   <span>
-                    {cat.items.length > 0 ? formatBytes(cat.bytes) : '无需清理'}
+                    {cat.items.length > 0
+                      ? formatBytes(cat.bytes)
+                      : isVisualRunning && cat.id === 'blurry'
+                        ? '识别中…'
+                        : '无需清理'}
                   </span>
                   <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
                 </span>
@@ -700,7 +757,7 @@ export function SmartCleanView({
       ) : detailCategory === 'similar' ? (
         /* ==================== 相似照片分组卡片列表 (Matches Screenshots 2 & 3) ==================== */
         <div className="space-y-4">
-          {visibleSimilarClusters.map((cluster) => {
+          {visibleSimilarClusters.slice(0, detailRenderLimit).map((cluster) => {
             const clusterIds = cluster.photos.map((p) => p.id);
             const clusterSelectedIds = clusterIds.filter((id) =>
               selectedIds.has(id),
@@ -807,12 +864,21 @@ export function SmartCleanView({
               </section>
             );
           })}
+          {visibleSimilarClusters.length > detailRenderLimit && (
+            <button
+              type="button"
+              onClick={() => setDetailRenderLimit((n) => n + 50)}
+              className="w-full min-h-[44px] rounded-2xl frost-card text-sm font-semibold text-[#1677FF] hover:border-[#1677FF]/50 transition-all"
+            >
+              加载更多相似分组（剩余 {visibleSimilarClusters.length - detailRenderLimit} 组）
+            </button>
+          )}
         </div>
       ) : (
         /* ==================== 其余分类统一二级网格 (极短片段 / 模糊 / 截屏 / 超大文件) ==================== */
-        <section className="frost-card rounded-[24px] p-3.5 sm:p-4">
+        <section className="frost-card rounded-[24px] p-3.5 sm:p-4 space-y-3">
           <div className="grid grid-cols-3 gap-1.5 sm:gap-2.5">
-            {currentCategoryItems.map((photo) => {
+            {currentCategoryItems.slice(0, detailRenderLimit).map((photo) => {
               const isSelected = selectedIds.has(photo.id);
               return (
                 <div
@@ -869,6 +935,15 @@ export function SmartCleanView({
               );
             })}
           </div>
+          {currentCategoryItems.length > detailRenderLimit && (
+            <button
+              type="button"
+              onClick={() => setDetailRenderLimit((n) => n + 90)}
+              className="w-full min-h-[42px] rounded-xl bg-[#EFF4FA] dark:bg-white/8 text-xs sm:text-sm font-semibold text-[#1677FF] transition-colors"
+            >
+              加载更多（已显示 {detailRenderLimit} / {currentCategoryItems.length} 项）
+            </button>
+          )}
         </section>
       )}
 

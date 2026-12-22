@@ -22,7 +22,7 @@ export function MobileBottomBar({
   onSelectTab,
 }: MobileBottomBarProps) {
   return (
-    <div className="md:hidden fixed bottom-2.5 left-3 right-3 z-40 pointer-events-none pb-safe">
+    <div className="md:hidden fixed left-3 right-3 z-40 pointer-events-none bottom-[max(0.875rem,calc(env(safe-area-inset-bottom)+0.5rem))]">
       <nav
         aria-label="底部导航"
         className="pointer-events-auto max-w-md mx-auto h-14 px-1.5 rounded-full theme-bottom-bar backdrop-blur-xl transition-colors"
