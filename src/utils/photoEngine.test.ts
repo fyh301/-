@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { SEED_PHOTOS } from '../data/seedPhotos.ts';
+import type { PhotoItem } from '../types/photo.ts';
+import {
+  EMPTY_NATIVE_OVERLAY,
+  extractNativeOverlay,
+  mergeStreamingBatch,
+} from './nativeStateOverlay.ts';
 import {
   applyCompressionResults,
   applySwipeDecision,
@@ -347,3 +353,89 @@ test('getFolderSwipePhotos retains kept & trashed items in sequence, resolves st
   state = undoLastAction(state);
   assert.equal(state.photos.find((p) => p.id === initialItems[1].id)?.status, 'trashed');
 });
+
+test('nativeStateOverlay handles 10,500 streamed native photos with compact persistence and live decision preservation', () => {
+  const makeNativeItem = (idx: number): PhotoItem => ({
+    id: `native-img-${idx}`,
+    title: `IMG_${idx}`,
+    fileName: `IMG_${idx}.jpg`,
+    mediaType: idx % 10 === 0 ? 'video' : 'photo',
+    src: `https://localhost/__yh_media__/preview/img/${idx}`,
+    thumbSrc: `https://localhost/__yh_media__/thumb/img/${idx}`,
+    takenAt: '2026-12-01T10:00:00.000Z',
+    yearKey: '2026',
+    monthKey: '2026-12',
+    monthNumberLabel: '12月',
+    monthLabel: '2026年12月',
+    album: 'Camera',
+    sizeBytes: 3_500_000,
+    originalSizeBytes: 3_500_000,
+    width: 4096,
+    height: 3072,
+    location: '本机系统相册',
+    device: 'Android MediaStore',
+    sharpnessScore: 86,
+    isScreenshot: false,
+    isBlurry: false,
+    status: 'unreviewed',
+    favorite: false,
+    nativeUri: `content://media/external/images/media/${idx}`,
+  });
+
+  // Pre-existing overlay from previous session: item 1 kept + favorited, item 2 trashed, item 3 moved to custom album
+  const seedOverlay = {
+    ...EMPTY_NATIVE_OVERLAY,
+    permanentlyFreedBytes: 50_000_000,
+    permanentlyDeletedCount: 12,
+    items: {
+      'native-img-1': { s: 'k' as const, f: 1 as const },
+      'native-img-2': { s: 't' as const },
+      'native-img-3': { a: '旅行精选' },
+    },
+  };
+
+  // Stream 10,500 photos in batches of 500 (simulating VIVO X200 Pro real device scan)
+  let photos: PhotoItem[] = [];
+  for (let start = 1; start <= 10_500; start += 500) {
+    const batch: PhotoItem[] = [];
+    for (let i = start; i < start + 500; i++) {
+      batch.push(makeNativeItem(i));
+    }
+    photos = mergeStreamingBatch(photos, batch, seedOverlay);
+    // Simulate user swiping item 10 while scan is still streaming!
+    if (start === 1) {
+      photos = photos.map((p) =>
+        p.id === 'native-img-10' ? { ...p, status: 'kept' } : p,
+      );
+    }
+  }
+
+  assert.equal(photos.length, 10_500);
+  assert.equal(photos[0].status, 'kept');
+  assert.equal(photos[0].favorite, true);
+  assert.equal(photos[1].status, 'trashed');
+  assert.equal(photos[2].album, '旅行精选');
+  assert.equal(photos[2].inUserAlbum, true);
+  assert.equal(photos[9].status, 'kept');
+
+  // Re-merging a duplicate batch preserves in-flight live decisions and never duplicates IDs
+  photos = mergeStreamingBatch(photos, [makeNativeItem(10)], seedOverlay);
+  assert.equal(photos.length, 10_500);
+  assert.equal(photos[9].status, 'kept');
+
+  // Compact overlay only stores the 4 touched items out of 10,500 (tiny footprint < 1KB!)
+  const extracted = extractNativeOverlay(
+    {
+      photos,
+      history: [],
+      permanentlyFreedBytes: 50_000_000,
+      permanentlyDeletedCount: 12,
+      totalCompressedSavedBytes: 0,
+      compressedItemCount: 0,
+    },
+    seedOverlay,
+  );
+  assert.equal(Object.keys(extracted.items).length, 4);
+  assert.ok(JSON.stringify(extracted).length < 512);
+});
+

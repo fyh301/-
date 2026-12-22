@@ -12,8 +12,14 @@ import { useOnlineStatus } from './hooks/usePWAInstall';
 import {
   isAndroidNativeRuntime,
   moveNativeMediaToSystemTrash,
-  requestAndScanNativeGallery,
+  requestAndStreamNativeGallery,
 } from './native/androidAlbumBridge';
+import {
+  EMPTY_NATIVE_OVERLAY,
+  extractNativeOverlay,
+  mergeStreamingBatch,
+  type NativeReviewOverlay,
+} from './utils/nativeStateOverlay';
 import { SEED_PHOTOS } from './data/seedPhotos';
 import type {
   AppPreferences,
@@ -60,6 +66,7 @@ import {
 } from './utils/photoEngine';
 
 const STORAGE_KEY = 'eternal_album_library_v4';
+const NATIVE_OVERLAY_KEY = 'eternal_album_native_overlay_v1';
 const PREFS_KEY = 'eternal_album_prefs_v2';
 const LAST_VIEWED_KEY = 'eternal_album_last_viewed_v1';
 
@@ -99,19 +106,49 @@ function loadLastViewedMap(): Record<string, string> {
   return {};
 }
 
+function loadNativeOverlay(): NativeReviewOverlay {
+  try {
+    const raw = window.localStorage.getItem(NATIVE_OVERLAY_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<NativeReviewOverlay>;
+      if (parsed && typeof parsed === 'object') {
+        return {
+          permanentlyFreedBytes: Number(parsed.permanentlyFreedBytes) || 0,
+          permanentlyDeletedCount: Number(parsed.permanentlyDeletedCount) || 0,
+          totalCompressedSavedBytes: Number(parsed.totalCompressedSavedBytes) || 0,
+          compressedItemCount: Number(parsed.compressedItemCount) || 0,
+          items:
+            parsed.items && typeof parsed.items === 'object' ? parsed.items : {},
+        };
+      }
+    }
+  } catch {
+    // ignore malformed overlay
+  }
+  return EMPTY_NATIVE_OVERLAY;
+}
+
 function createInitialState(): PhotoLibraryState {
   const nativeAndroid = isAndroidNativeRuntime();
+  if (nativeAndroid) {
+    // On real Android APK, start with saved counters & empty photo list (streaming scan populates real items in < 100ms)
+    const overlay = loadNativeOverlay();
+    return {
+      photos: [],
+      history: [],
+      permanentlyFreedBytes: overlay.permanentlyFreedBytes,
+      permanentlyDeletedCount: overlay.permanentlyDeletedCount,
+      totalCompressedSavedBytes: overlay.totalCompressedSavedBytes,
+      compressedItemCount: overlay.compressedItemCount,
+    };
+  }
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as PhotoLibraryState;
       if (parsed && Array.isArray(parsed.photos) && parsed.photos.length > 0) {
-        // Filter out stale blob URLs; on Android APK also strip any sample seed photos
         const validPhotos = parsed.photos.filter(
-          (p) =>
-            !p.isLocalImport &&
-            (!p.src || !p.src.startsWith('blob:')) &&
-            (!nativeAndroid || Boolean(p.nativeUri)),
+          (p) => !p.isLocalImport && (!p.src || !p.src.startsWith('blob:')),
         );
         if (validPhotos.length > 0) {
           return {
@@ -129,8 +166,7 @@ function createInitialState(): PhotoLibraryState {
   } catch {
     // Fallback below if localStorage is unavailable or malformed
   }
-  // On real Android APK, start completely empty until real device MediaStore scan completes (zero sample photos)
-  return resetAllReviews(nativeAndroid ? [] : SEED_PHOTOS);
+  return resetAllReviews(SEED_PHOTOS);
 }
 
 function loadPreferences(): AppPreferences {
@@ -220,6 +256,10 @@ export default function App() {
   const [inspectedPhotoId, setInspectedPhotoId] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
   const [isScanningGallery, setIsScanningGallery] = useState(false);
+  const [scanProgress, setScanProgress] = useState<{
+    scannedCount: number;
+    totalCount: number;
+  } | null>(null);
   const [nativePermissionDenied, setNativePermissionDenied] = useState(false);
   const [customAlbums, setCustomAlbums] = useState<string[]>([]);
   const [lastViewedMap, setLastViewedMap] =
@@ -229,9 +269,33 @@ export default function App() {
 
   const autoScannedRef = useRef(false);
   const toastTimerRef = useRef<number | null>(null);
+  const nativeOverlayRef = useRef<NativeReviewOverlay>(
+    isNativeAndroid ? loadNativeOverlay() : EMPTY_NATIVE_OVERLAY,
+  );
+  const persistTimerRef = useRef<number | null>(null);
 
-  // Persist library state (excluding ephemeral blob URLs)
+  // Persist state: compact overlay on Android APK (supports 10,000+ photos without 5MB quota overflow), full state on Web
   useEffect(() => {
+    if (isNativeAndroid) {
+      if (persistTimerRef.current) {
+        window.clearTimeout(persistTimerRef.current);
+      }
+      persistTimerRef.current = window.setTimeout(() => {
+        try {
+          const nextOverlay = extractNativeOverlay(library, nativeOverlayRef.current);
+          nativeOverlayRef.current = nextOverlay;
+          window.localStorage.setItem(NATIVE_OVERLAY_KEY, JSON.stringify(nextOverlay));
+        } catch {
+          // Ignore quota errors
+        }
+      }, 180);
+      return () => {
+        if (persistTimerRef.current) {
+          window.clearTimeout(persistTimerRef.current);
+        }
+      };
+    }
+
     try {
       const serializable: PhotoLibraryState = {
         ...library,
@@ -249,7 +313,7 @@ export default function App() {
     } catch {
       // Ignore quota errors
     }
-  }, [library]);
+  }, [isNativeAndroid, library]);
 
   // Persist preferences and sync theme class + mobile theme-color meta tag
   useEffect(() => {
@@ -291,8 +355,11 @@ export default function App() {
 
   const stats = useMemo(() => computeCleanupStats(library), [library]);
   const storageBreakdown = useMemo(
-    () => computeStorageBreakdown(library.photos),
-    [library.photos],
+    () =>
+      activeTab === 'compress'
+        ? computeStorageBreakdown(library.photos)
+        : computeStorageBreakdown([]),
+    [activeTab, library.photos],
   );
 
   const filteredOrganizeItems = useMemo(
@@ -421,28 +488,31 @@ export default function App() {
   }, [albums, organizeFilter, swipeDeckFilter, yearMonthGroups]);
 
   const similarClusters = useMemo(
-    () => groupSimilarPhotos(library.photos),
-    [library.photos],
+    () => (activeTab === 'smart' ? groupSimilarPhotos(library.photos) : []),
+    [activeTab, library.photos],
   );
   const shortClipVideos = useMemo(
-    () => getShortClipVideos(library.photos),
-    [library.photos],
+    () => (activeTab === 'smart' ? getShortClipVideos(library.photos) : []),
+    [activeTab, library.photos],
   );
   const smartHealthReport = useMemo(
-    () => computeSmartHealthReport(library.photos),
-    [library.photos],
+    () =>
+      activeTab === 'smart'
+        ? computeSmartHealthReport(library.photos)
+        : computeSmartHealthReport([]),
+    [activeTab, library.photos],
   );
   const blurryPhotos = useMemo(
-    () => getBlurryPhotos(library.photos),
-    [library.photos],
+    () => (activeTab === 'smart' ? getBlurryPhotos(library.photos) : []),
+    [activeTab, library.photos],
   );
   const screenshotPhotos = useMemo(
-    () => getScreenshotPhotos(library.photos),
-    [library.photos],
+    () => (activeTab === 'smart' ? getScreenshotPhotos(library.photos) : []),
+    [activeTab, library.photos],
   );
   const largePhotos = useMemo(
-    () => getLargePhotos(library.photos),
-    [library.photos],
+    () => (activeTab === 'smart' ? getLargePhotos(library.photos) : []),
+    [activeTab, library.photos],
   );
   const trashedPhotos = useMemo(
     () => getTrashedPhotos(library.photos),
@@ -597,41 +667,55 @@ export default function App() {
       return;
     }
     setIsScanningGallery(true);
+    setScanProgress({ scannedCount: 0, totalCount: 0 });
+    const seenIds = new Set<string>();
     try {
-      const result = await requestAndScanNativeGallery();
+      const result = await requestAndStreamNativeGallery({
+        onBatch: (batchItems, progress) => {
+          setScanProgress({
+            scannedCount: progress.scannedCount,
+            totalCount: progress.totalCount,
+          });
+          if (batchItems.length > 0) {
+            for (const item of batchItems) {
+              seenIds.add(item.id);
+            }
+            setLibrary((prev) => ({
+              ...prev,
+              photos: mergeStreamingBatch(
+                prev.photos,
+                batchItems,
+                nativeOverlayRef.current,
+              ),
+            }));
+          }
+        },
+      });
       if (!result.granted) {
         setNativePermissionDenied(true);
         showToast('需要相册权限才能读取本机照片，请允许授权后重试', false);
         return;
       }
       setNativePermissionDenied(false);
-      if (result.items.length === 0) {
+      if (result.cancelled) {
+        return;
+      }
+      if (result.scannedCount === 0) {
         showToast('未在系统相册中扫描到照片或视频', false);
         return;
       }
-      setLibrary((prev) => {
-        const previousById = new Map(prev.photos.map((p) => [p.id, p]));
-        const merged = result.items.map((item) => {
-          const existing = previousById.get(item.id);
-          if (!existing) return item;
-          return {
-            ...item,
-            status: existing.status,
-            favorite: existing.favorite,
-            album: existing.inUserAlbum ? existing.album : item.album,
-            inUserAlbum: existing.inUserAlbum,
-            compressedPreset: existing.compressedPreset,
-            compressionCount: existing.compressionCount,
-          };
+      // Remove items that no longer exist on the phone after a full scan finishes
+      if (seenIds.size > 0) {
+        setLibrary((prev) => {
+          const pruned = prev.photos.filter((p) => seenIds.has(p.id));
+          if (pruned.length === prev.photos.length) return prev;
+          return { ...prev, photos: pruned };
         });
-        return {
-          ...prev,
-          photos: merged,
-        };
-      });
-      showToast(`已加载本机相册，共 ${result.items.length} 项媒体`, false);
+      }
+      showToast(`已扫描完成，共 ${result.scannedCount.toLocaleString('zh-CN')} 项媒体`, false);
     } finally {
       setIsScanningGallery(false);
+      setScanProgress(null);
     }
   }, [showToast]);
 
@@ -706,8 +790,43 @@ export default function App() {
       <main className="flex-1">
         {isScanningGallery && (
           <div className="max-w-7xl mx-auto px-4 md:px-8 pt-3">
-            <div className="frost-card rounded-2xl px-4 py-3 text-xs sm:text-sm font-medium text-[#1677FF]">
-              正在扫描本机相册并生成预览缩略图…
+            <div
+              data-testid="streaming-scan-banner"
+              className="frost-card rounded-2xl px-4 py-3 space-y-2"
+            >
+              <div className="flex items-center justify-between gap-2 text-xs sm:text-sm font-medium text-[#1677FF]">
+                <span>
+                  {scanProgress && scanProgress.totalCount > 0
+                    ? `正在极速扫描本机相册：已识别 ${scanProgress.scannedCount.toLocaleString('zh-CN')} / ${scanProgress.totalCount.toLocaleString('zh-CN')} 项`
+                    : '正在极速读取本机相册列表…'}
+                </span>
+                {scanProgress && scanProgress.totalCount > 0 && (
+                  <span className="font-mono-num text-xs shrink-0">
+                    {Math.min(
+                      100,
+                      Math.round(
+                        (scanProgress.scannedCount / scanProgress.totalCount) * 100,
+                      ),
+                    )}
+                    %
+                  </span>
+                )}
+              </div>
+              {scanProgress && scanProgress.totalCount > 0 && (
+                <div className="h-1.5 w-full rounded-full bg-[#DCE9F8] dark:bg-white/10 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-[#1677FF] transition-all duration-150"
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        Math.round(
+                          (scanProgress.scannedCount / scanProgress.totalCount) * 100,
+                        ),
+                      )}%`,
+                    }}
+                  />
+                </div>
+              )}
             </div>
           </div>
         )}

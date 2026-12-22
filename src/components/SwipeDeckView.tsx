@@ -109,9 +109,11 @@ export function SwipeDeckView({
   );
   const [showComplete, setShowComplete] = useState(false);
   const [showGrid, setShowGrid] = useState(false);
+  const [visibleGridCount, setVisibleGridCount] = useState(120);
   const [gridSortAsc, setGridSortAsc] = useState(false);
   const [gridSelectMode, setGridSelectMode] = useState(false);
   const [gridSelectedIds, setGridSelectedIds] = useState<Set<string>>(new Set());
+  const gridSentinelRef = useRef<HTMLDivElement | null>(null);
 
   // Only vertical upward drag drives animation (left/right/down have no fly-out or overlay animations)
   const [upDragY, setUpDragY] = useState(0);
@@ -160,6 +162,7 @@ export function SwipeDeckView({
     setActiveIndex(startIdx);
     setShowComplete(deckPhotos.length === 0);
     setShowGrid(false);
+    setVisibleGridCount(120);
     setGridSortAsc(false);
     setGridSelectMode(false);
     setGridSelectedIds(new Set());
@@ -248,6 +251,29 @@ export function SwipeDeckView({
       if (exitTimerRef.current) window.clearTimeout(exitTimerRef.current);
     };
   }, []);
+
+  // Reset visible grid chunk to cover current photo whenever grid opens
+  useEffect(() => {
+    if (!showGrid) return;
+    setVisibleGridCount((prev) => Math.max(prev, Math.min(orderedPhotos.length, Math.max(120, safeIndex + 60))));
+  }, [showGrid, orderedPhotos.length, safeIndex]);
+
+  // Progressive infinite loading in 3-column grid so folders with 2,000+ photos render instantaneously
+  useEffect(() => {
+    if (!showGrid || visibleGridCount >= orderedPhotos.length) return;
+    const sentinel = gridSentinelRef.current;
+    if (!sentinel || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisibleGridCount((prev) => Math.min(orderedPhotos.length, prev + 120));
+        }
+      },
+      { rootMargin: '320px' },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [showGrid, visibleGridCount, orderedPhotos.length]);
 
   const toggleVideoPlayback = () => {
     const el = videoRef.current;
@@ -539,9 +565,9 @@ export function SwipeDeckView({
           </div>
         </div>
 
-        {/* 3-Column Square Photo Grid */}
+        {/* 3-Column Square Photo Grid (progressively chunked for 2,000+ item folders) */}
         <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-1 px-1 md:px-6 flex-1 content-start">
-          {orderedPhotos.map((item, idx) => {
+          {orderedPhotos.slice(0, visibleGridCount).map((item, idx) => {
             const isKept = item.status === 'kept';
             const isTrashed = item.status === 'trashed';
             const isSelected = gridSelectedIds.has(item.id);
@@ -627,6 +653,23 @@ export function SwipeDeckView({
             );
           })}
         </div>
+
+        {visibleGridCount < orderedPhotos.length && (
+          <div
+            ref={gridSentinelRef}
+            className="px-4 py-5 flex justify-center"
+          >
+            <button
+              type="button"
+              onClick={() =>
+                setVisibleGridCount((prev) => Math.min(orderedPhotos.length, prev + 120))
+              }
+              className="frost-card px-5 py-2 rounded-full text-xs font-semibold text-[#526071] dark:text-[#9AA6B2]"
+            >
+              继续加载（已显示 {visibleGridCount} / {orderedPhotos.length}）
+            </button>
+          </div>
+        )}
 
         {/* Bottom Floating "选择" / Batch Actions Pill */}
         <div className="fixed bottom-4 left-3 right-3 z-30 pb-safe flex justify-center pointer-events-none">
@@ -1302,19 +1345,30 @@ export function SwipeDeckView({
             aria-label="照片胶片预览条"
             className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 px-1"
           >
-            {orderedPhotos.map((item, idx) => {
-              const isCurrent = idx === safeIndex;
-              const isKept = item.status === 'kept';
-              const isTrashed = item.status === 'trashed';
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  data-testid={`filmstrip-thumb-${item.id}`}
-                  data-status={item.status}
-                  onClick={() => setActiveIndex(idx)}
-                  aria-label={`跳转到第 ${idx + 1} 项：${item.title}`}
-                  aria-current={isCurrent ? 'true' : undefined}
+            {(() => {
+              const halfWindow = 60;
+              const startIdx =
+                orderedPhotos.length > halfWindow * 2 + 20
+                  ? Math.max(0, safeIndex - halfWindow)
+                  : 0;
+              const endIdx =
+                orderedPhotos.length > halfWindow * 2 + 20
+                  ? Math.min(orderedPhotos.length, safeIndex + halfWindow + 1)
+                  : orderedPhotos.length;
+              return orderedPhotos.slice(startIdx, endIdx).map((item, offset) => {
+                const idx = startIdx + offset;
+                const isCurrent = idx === safeIndex;
+                const isKept = item.status === 'kept';
+                const isTrashed = item.status === 'trashed';
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-testid={`filmstrip-thumb-${item.id}`}
+                    data-status={item.status}
+                    onClick={() => setActiveIndex(idx)}
+                    aria-label={`跳转到第 ${idx + 1} 项：${item.title}`}
+                    aria-current={isCurrent ? 'true' : undefined}
                   className={`relative shrink-0 w-10 h-12 rounded-[8px] overflow-hidden transition-all ${
                     isCurrent
                       ? 'ring-2 ring-[#1677FF] ring-offset-1 dark:ring-offset-[#0D1117] scale-105 opacity-100'
@@ -1341,8 +1395,9 @@ export function SwipeDeckView({
                     />
                   )}
                 </button>
-              );
-            })}
+                );
+              });
+            })()}
           </div>
 
           <div className="flex justify-center">

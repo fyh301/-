@@ -12,10 +12,10 @@ if (!fs.existsSync(manifestPath)) {
   process.exit(1);
 }
 
-// 1. Copy pure Java MainActivity + EternalAlbumPlugin into com.yongheng.album
+// 1. Copy pure Java MainActivity + EternalAlbumPlugin + EternalMediaResponder into com.yongheng.album
 fs.mkdirSync(javaPackageDir, { recursive: true });
 
-for (const fileName of ['MainActivity.java', 'EternalAlbumPlugin.java']) {
+for (const fileName of ['MainActivity.java', 'EternalAlbumPlugin.java', 'EternalMediaResponder.java']) {
   const src = path.join(nativeSrcDir, fileName);
   const dest = path.join(javaPackageDir, fileName);
   if (!fs.existsSync(src)) {

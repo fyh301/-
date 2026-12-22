@@ -262,6 +262,7 @@ export function PhotoMedia({
         referrerPolicy="no-referrer"
         draggable={draggable}
         loading={priority ? 'eager' : 'lazy'}
+        decoding="async"
         onError={() => {
           if (!useThumbFallback && photo.thumbSrc && activeSrc !== photo.thumbSrc) {
             setUseThumbFallback(true);

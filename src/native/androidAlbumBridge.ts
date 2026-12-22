@@ -13,6 +13,7 @@ export interface NativeMediaRecord {
   title: string;
   fileName: string;
   mediaType: MediaType;
+  isGif?: boolean;
   takenAtMs: number;
   album: string;
   sizeBytes: number;
@@ -24,9 +25,35 @@ export interface NativeMediaRecord {
   compressionCount?: number;
 }
 
+export interface NativeScanBatchEvent {
+  scanId: number;
+  items: NativeMediaRecord[];
+  scannedCount: number;
+  totalCount: number;
+  done: boolean;
+}
+
+interface PluginListenerHandle {
+  remove(): Promise<void> | void;
+}
+
 interface EternalAlbumNativePlugin {
   checkPermissions(): Promise<{ granted: boolean }>;
   requestPermissions(): Promise<{ granted: boolean }>;
+  startStreamingScan?(options?: {
+    limit?: number;
+    firstBatchSize?: number;
+    batchSize?: number;
+  }): Promise<{
+    scanId: number;
+    scannedCount: number;
+    totalCount: number;
+    cancelled?: boolean;
+  }>;
+  addListener?(
+    eventName: 'mediaScanBatch',
+    listenerFunc: (event: NativeScanBatchEvent) => void,
+  ): Promise<PluginListenerHandle> | PluginListenerHandle;
   scanDeviceMedia(options?: {
     limit?: number;
   }): Promise<{ items: NativeMediaRecord[] }>;
@@ -70,8 +97,14 @@ function getNativePlugin(): EternalAlbumNativePlugin | null {
 
 function toWebViewPreviewUrl(rawUri?: string): string {
   if (typeof window === 'undefined' || !rawUri) return rawUri || '';
+  if (rawUri.startsWith('https://') || rawUri.startsWith('http://')) {
+    return rawUri;
+  }
   const cap = (window as CapacitorWindow).Capacitor;
-  if (cap?.convertFileSrc && (rawUri.startsWith('content://') || rawUri.startsWith('file://'))) {
+  if (
+    cap?.convertFileSrc &&
+    (rawUri.startsWith('content://') || rawUri.startsWith('file://'))
+  ) {
     return cap.convertFileSrc(rawUri);
   }
   return rawUri;
@@ -93,17 +126,23 @@ export function mapNativeRecordToPhotoItem(record: NativeMediaRecord): PhotoItem
     record.album.includes('截图');
 
   const mediaType: MediaType = isScreenshot ? 'screenshot' : record.mediaType;
-  const resolvedThumbUrl = record.thumbUrl ? toWebViewPreviewUrl(record.thumbUrl) : undefined;
+  const resolvedThumbUrl = record.thumbUrl
+    ? toWebViewPreviewUrl(record.thumbUrl)
+    : undefined;
   const resolvedPreviewUrl = toWebViewPreviewUrl(record.previewUrl);
-  const resolvedVideoUrl = mediaType === 'video' ? toWebViewPreviewUrl(record.uri) : undefined;
+  const resolvedVideoUrl =
+    mediaType === 'video' ? toWebViewPreviewUrl(record.uri) : undefined;
 
   return {
     id: `native-${record.id}`,
     title: record.title || record.fileName,
     fileName: record.fileName,
     mediaType,
-    // Videos must use their cached JPEG thumbnail for <img> previews, while videoUrl streams the actual video
-    src: mediaType === 'video' ? (resolvedThumbUrl || undefined) : (resolvedPreviewUrl || resolvedThumbUrl),
+    // Videos use on-demand JPEG thumbnail for <img> cards while videoUrl streams the actual video
+    src:
+      mediaType === 'video'
+        ? resolvedThumbUrl || undefined
+        : resolvedPreviewUrl || resolvedThumbUrl,
     thumbSrc: resolvedThumbUrl,
     videoUrl: resolvedVideoUrl,
     takenAt: date.toISOString(),
@@ -131,26 +170,125 @@ export function mapNativeRecordToPhotoItem(record: NativeMediaRecord): PhotoItem
   };
 }
 
+export interface StreamingScanCallbacks {
+  onBatch: (
+    items: PhotoItem[],
+    progress: { scannedCount: number; totalCount: number; done: boolean },
+  ) => void;
+}
+
+/**
+ * Streams ALL device photos & videos incrementally in batches (zero 500-item limit, zero upfront thumbnail blocking).
+ * Falls back gracefully to scanDeviceMedia({ limit: 0 }) if streaming listener API is unavailable.
+ */
+export async function requestAndStreamNativeGallery(
+  callbacks: StreamingScanCallbacks,
+): Promise<{
+  mode: 'native' | 'web';
+  granted: boolean;
+  scannedCount: number;
+  totalCount: number;
+  cancelled?: boolean;
+}> {
+  const plugin = getNativePlugin();
+  if (!plugin) {
+    return { mode: 'web', granted: false, scannedCount: 0, totalCount: 0 };
+  }
+
+  const perm = await plugin.requestPermissions();
+  if (!perm.granted) {
+    return { mode: 'native', granted: false, scannedCount: 0, totalCount: 0 };
+  }
+
+  if (
+    typeof plugin.startStreamingScan === 'function' &&
+    typeof plugin.addListener === 'function'
+  ) {
+    let activeScanId: number | null = null;
+    let lastScanned = 0;
+    let lastTotal = 0;
+    let sawFinalBatch = false;
+
+    const listenerHandle = await plugin.addListener('mediaScanBatch', (event) => {
+      if (activeScanId !== null && event.scanId !== activeScanId) {
+        return;
+      }
+      if (activeScanId === null && typeof event.scanId === 'number') {
+        activeScanId = event.scanId;
+      }
+      const mapped = (event.items || []).map(mapNativeRecordToPhotoItem);
+      lastScanned = event.scannedCount ?? lastScanned + mapped.length;
+      lastTotal = Math.max(event.totalCount ?? lastTotal, lastScanned);
+      if (event.done) {
+        sawFinalBatch = true;
+      }
+      callbacks.onBatch(mapped, {
+        scannedCount: lastScanned,
+        totalCount: lastTotal,
+        done: Boolean(event.done),
+      });
+    });
+
+    try {
+      const summary = await plugin.startStreamingScan({
+        limit: 0,
+        firstBatchSize: 120,
+        batchSize: 500,
+      });
+      if (!sawFinalBatch && !summary.cancelled) {
+        callbacks.onBatch([], {
+          scannedCount: summary.scannedCount ?? lastScanned,
+          totalCount: summary.totalCount ?? lastTotal,
+          done: true,
+        });
+      }
+      return {
+        mode: 'native',
+        granted: true,
+        scannedCount: summary.scannedCount ?? lastScanned,
+        totalCount: summary.totalCount ?? lastTotal,
+        cancelled: summary.cancelled,
+      };
+    } finally {
+      try {
+        await listenerHandle?.remove();
+      } catch {
+        // ignore listener cleanup errors
+      }
+    }
+  }
+
+  // Fallback for legacy mocks/runtimes without startStreamingScan
+  const scanned = await plugin.scanDeviceMedia({ limit: 0 });
+  const mapped = (scanned.items || []).map(mapNativeRecordToPhotoItem);
+  callbacks.onBatch(mapped, {
+    scannedCount: mapped.length,
+    totalCount: mapped.length,
+    done: true,
+  });
+  return {
+    mode: 'native',
+    granted: true,
+    scannedCount: mapped.length,
+    totalCount: mapped.length,
+  };
+}
+
 export async function requestAndScanNativeGallery(): Promise<{
   mode: 'native' | 'web';
   granted: boolean;
   items: PhotoItem[];
 }> {
-  const plugin = getNativePlugin();
-  if (!plugin) {
-    return { mode: 'web', granted: false, items: [] };
-  }
-
-  const perm = await plugin.requestPermissions();
-  if (!perm.granted) {
-    return { mode: 'native', granted: false, items: [] };
-  }
-
-  const scanned = await plugin.scanDeviceMedia({ limit: 500 });
+  const collected: PhotoItem[] = [];
+  const res = await requestAndStreamNativeGallery({
+    onBatch: (batch) => {
+      collected.push(...batch);
+    },
+  });
   return {
-    mode: 'native',
-    granted: true,
-    items: (scanned.items || []).map(mapNativeRecordToPhotoItem),
+    mode: res.mode,
+    granted: res.granted,
+    items: collected,
   };
 }
 
@@ -186,7 +324,10 @@ export function triggerLightBubbleHaptic(): void {
     });
     return;
   }
-  if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+  if (
+    typeof navigator !== 'undefined' &&
+    typeof navigator.vibrate === 'function'
+  ) {
     try {
       navigator.vibrate(6);
     } catch {
