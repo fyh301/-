@@ -1,0 +1,13 @@
+{
+  "appId": "com.yongheng.album",
+  "versionName": "1.3.12",
+  "webVersion": 12,
+  "nativeVersion": 3,
+  "signedRelease": true,
+  "webBundleUrl": "https://fastly.jsdelivr.net/gh/fyh301/-@ota-dist/web-bundle-v1.3.12.zip",
+  "webBundleSizeBytes": 624972,
+  "apkUrl": "https://fastly.jsdelivr.net/gh/fyh301/-@ota-dist/yongheng-album-v1.3.12.apk",
+  "apkSizeBytes": 3836578,
+  "releaseNotes": "feat(update): implement multi-CDN jsDelivr racing plan for updates",
+  "publishedAt": "2026-12-22T08:24:41.216Z"
+}
