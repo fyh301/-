@@ -129,16 +129,20 @@ jobs:
             const webBundleSizeBytes = fs.statSync("dist-release/web-bundle.zip").size;
             const apkSizeBytes = fs.statSync("dist-release/yongheng-album.apk").size;
             const releaseNotes = fs.readFileSync("dist-release/release-notes.txt", "utf8").trim() || "常规功能优化与体验提升";
-            const base = `https://github.com/${repo}/releases/latest/download`;
+            const JSDELIVR_LIMIT = 19 * 1024 * 1024;
+            const cdnBase = `https://fastly.jsdelivr.net/gh/${repo}@ota-dist`;
+            const ghBase = `https://github.com/${repo}/releases/latest/download`;
+            const webBundleFile = `web-bundle-v${versionName}.zip`;
+            const apkFile = `yongheng-album-v${versionName}.apk`;
             const manifest = {
               appId: "com.yongheng.album",
               versionName,
               webVersion,
               nativeVersion,
               signedRelease,
-              webBundleUrl: `${base}/web-bundle.zip`,
+              webBundleUrl: webBundleSizeBytes <= JSDELIVR_LIMIT ? `${cdnBase}/${webBundleFile}` : `${ghBase}/web-bundle.zip`,
               webBundleSizeBytes,
-              apkUrl: `${base}/yongheng-album.apk`,
+              apkUrl: apkSizeBytes <= JSDELIVR_LIMIT ? `${cdnBase}/${apkFile}` : `${ghBase}/yongheng-album.apk`,
               apkSizeBytes,
               releaseNotes,
               publishedAt: new Date().toISOString(),
@@ -147,6 +151,34 @@ jobs:
             console.log("Generated version.json:", JSON.stringify(manifest, null, 2));
           '
           ls -lh dist-release/
+
+      - name: 发布国内高速 CDN 分发分支 (ota-dist) 并刷新 jsDelivr 缓存
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPDATE_REPO: ${{ github.repository }}
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+        run: |
+          OTA_DIR="$(mktemp -d)"
+          cp dist-release/version.json "$OTA_DIR/version.json"
+          cp dist-release/web-bundle.zip "$OTA_DIR/web-bundle-v${VERSION_NAME}.zip"
+          APK_BYTES=$(stat -c%s dist-release/yongheng-album.apk)
+          if [ "$APK_BYTES" -le 19922944 ]; then
+            cp dist-release/yongheng-album.apk "$OTA_DIR/yongheng-album-v${VERSION_NAME}.apk"
+          else
+            echo "APK (${APK_BYTES} bytes) exceeds 19 MB jsDelivr limit; keeping APK on GitHub Releases."
+          fi
+
+          cd "$OTA_DIR"
+          git init -b ota-dist
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .
+          git commit -m "chore(ota): publish v${VERSION_NAME}"
+          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${UPDATE_REPO}.git" HEAD:refs/heads/ota-dist
+
+          # 立即主动刷新 jsDelivr 全球及国内边缘节点上的 version.json 缓存
+          curl -fsS --max-time 15 "https://purge.jsdelivr.net/gh/${UPDATE_REPO}@ota-dist/version.json" || true
+          echo ""
 
       - name: 发布 GitHub Release（供 App 内自动检测热更新与一键覆盖安装）
         env:

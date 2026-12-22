@@ -9,12 +9,17 @@ import {
 } from './nativeStateOverlay.ts';
 import {
   applyMirrorPrefixToUrl,
+  buildAssetFallbackUrls,
+  buildManifestRacePlan,
   buildMirrorCandidateUrls,
   evaluateUpdateDecision,
+  extractJsDelivrHost,
   extractMirrorPrefix,
   formatUpdateErrorMessage,
   GITHUB_MIRROR_PREFIXES,
+  JSDELIVR_CDN_HOSTS,
   parseUpdateManifest,
+  raceManifestFetch,
   resolveManifestUrl,
 } from './updateEngine.ts';
 import {
@@ -808,6 +813,113 @@ test('updateEngine builds China HTTPS mirror fallback chains and formats friendl
 
   const friendly404 = formatUpdateErrorMessage(new Error('HTTP 404 Not Found'));
   assert.ok(friendly404.includes('未找到'));
+});
+
+test('updateEngine builds 4-node jsDelivr CDN race plans, prioritizes winning CDN for assets, and races concurrently via Promise.any', async () => {
+  // 1. Repo slug (including single-hyphen repo names like fyh301/-) expands to 4 jsDelivr @ota-dist URLs + GitHub fallback
+  const slugPlan = buildManifestRacePlan('fyh301/-');
+  assert.equal(slugPlan.primary.length, JSDELIVR_CDN_HOSTS.length);
+  assert.equal(
+    slugPlan.primary[0],
+    'https://fastly.jsdelivr.net/gh/fyh301/-@ota-dist/version.json',
+  );
+  assert.equal(
+    slugPlan.primary[1],
+    'https://gcore.jsdelivr.net/gh/fyh301/-@ota-dist/version.json',
+  );
+  assert.ok(
+    slugPlan.fallback.includes(
+      'https://github.com/fyh301/-/releases/latest/download/version.json',
+    ),
+  );
+
+  // 2. Direct jsDelivr URL pasted by user also auto-expands across all 4 CDN hosts
+  const directCdnPlan = buildManifestRacePlan(
+    'https://gcore.jsdelivr.net/gh/fyh301/-@ota-dist/version.json',
+  );
+  assert.equal(directCdnPlan.primary.length, JSDELIVR_CDN_HOSTS.length);
+  assert.equal(
+    directCdnPlan.primary[0],
+    'https://gcore.jsdelivr.net/gh/fyh301/-@ota-dist/version.json',
+  );
+  assert.ok(
+    directCdnPlan.primary.includes(
+      'https://fastly.jsdelivr.net/gh/fyh301/-@ota-dist/version.json',
+    ),
+  );
+
+  // 3. Winning CDN host is prioritized first for versioned OTA zip & APK downloads, with GitHub Release fallback mapped cleanly
+  const winningHost = extractJsDelivrHost(
+    'https://gcore.jsdelivr.net/gh/fyh301/-@ota-dist/version.json',
+  );
+  assert.equal(winningHost, 'gcore.jsdelivr.net');
+
+  const zipFallbacks = buildAssetFallbackUrls(
+    'https://fastly.jsdelivr.net/gh/fyh301/-@ota-dist/web-bundle-v1.3.12.zip',
+    winningHost,
+  );
+  assert.equal(
+    zipFallbacks[0],
+    'https://gcore.jsdelivr.net/gh/fyh301/-@ota-dist/web-bundle-v1.3.12.zip',
+  );
+  assert.equal(
+    zipFallbacks[1],
+    'https://fastly.jsdelivr.net/gh/fyh301/-@ota-dist/web-bundle-v1.3.12.zip',
+  );
+  assert.equal(
+    zipFallbacks[zipFallbacks.length - 1],
+    'https://github.com/fyh301/-/releases/latest/download/web-bundle.zip',
+  );
+
+  const apkFallbacks = buildAssetFallbackUrls(
+    'https://fastly.jsdelivr.net/gh/fyh301/-@ota-dist/yongheng-album-v1.3.12.apk',
+    winningHost,
+  );
+  assert.equal(
+    apkFallbacks[apkFallbacks.length - 1],
+    'https://github.com/fyh301/-/releases/latest/download/yongheng-album.apk',
+  );
+
+  // 4. Parallel Promise.any racing returns the fastest valid manifest even when other nodes fail or return HTML
+  const validJson = JSON.stringify({
+    appId: 'com.yongheng.album',
+    versionName: '1.3.12',
+    webVersion: 12,
+    nativeVersion: 3,
+    signedRelease: true,
+    webBundleUrl: 'https://fastly.jsdelivr.net/gh/fyh301/-@ota-dist/web-bundle-v1.3.12.zip',
+    webBundleSizeBytes: 340_000,
+    apkUrl: 'https://fastly.jsdelivr.net/gh/fyh301/-@ota-dist/yongheng-album-v1.3.12.apk',
+    apkSizeBytes: 4_500_000,
+    releaseNotes: '国内多节点 CDN 极速热更新',
+    publishedAt: '2026-12-22T00:00:00.000Z',
+  });
+
+  const fastWinner = await raceManifestFetch(slugPlan, async (url) => {
+    if (url.includes('fastly.jsdelivr.net')) {
+      throw new Error('HTTP 502 Bad Gateway');
+    }
+    if (url.includes('cdn.jsdelivr.net')) {
+      return '<html>captive portal</html>';
+    }
+    if (url.includes('gcore.jsdelivr.net')) {
+      return validJson;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    return validJson;
+  });
+  assert.equal(fastWinner.manifest.webVersion, 12);
+  assert.equal(extractJsDelivrHost(fastWinner.url), 'gcore.jsdelivr.net');
+
+  // 5. If all primary CDN nodes fail, raceManifestFetch falls back to secondary tier
+  const fallbackWinner = await raceManifestFetch(slugPlan, async (url) => {
+    if (url.includes('jsdelivr.net')) {
+      throw new Error('HTTP 404 Not Found');
+    }
+    return validJson;
+  });
+  assert.equal(fallbackWinner.manifest.versionName, '1.3.12');
+  assert.ok(fallbackWinner.url.includes('github.com/fyh301/-/releases/latest/download/version.json'));
 });
 
 

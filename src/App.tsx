@@ -30,13 +30,14 @@ import {
   type NativeReviewOverlay,
 } from './utils/nativeStateOverlay';
 import {
-  applyMirrorPrefixToUrl,
-  buildMirrorCandidateUrls,
+  buildAssetFallbackUrls,
+  buildManifestRacePlan,
   evaluateUpdateDecision,
+  extractJsDelivrHost,
   extractMirrorPrefix,
   formatUpdateErrorMessage,
   getBundledBuildInfo,
-  parseUpdateManifest,
+  raceManifestFetch,
   resolveManifestUrl,
   type LocalVersionInfo,
   type UpdateDecision,
@@ -360,6 +361,7 @@ export default function App() {
   );
   const visualAbortRef = useRef<AbortController | null>(null);
   const workingMirrorPrefixRef = useRef<string>('');
+  const winningCdnHostRef = useRef<string>('');
   const similaritySensitivityRef = useRef<SimilaritySensitivity>(similaritySensitivity);
   similaritySensitivityRef.current = similaritySensitivity;
   const photosSnapshotRef = useRef<PhotoItem[]>(library.photos);
@@ -1062,8 +1064,8 @@ export default function App() {
   const handleCheckForUpdates = useCallback(
     async (options?: { silent?: boolean }) => {
       const silent = Boolean(options?.silent);
-      const manifestUrl = resolveManifestUrl(updateSource);
-      if (!manifestUrl) {
+      const racePlan = buildManifestRacePlan(updateSource);
+      if (racePlan.primary.length === 0 && racePlan.fallback.length === 0) {
         if (!silent) {
           showToast('请先点击右上角「更新源」填入 GitHub 仓库（如 owner/repo）', false);
         }
@@ -1073,31 +1075,15 @@ export default function App() {
       setIsCheckingUpdate(true);
       setUpdateError(null);
       try {
-        const candidates = buildMirrorCandidateUrls(manifestUrl);
-        let manifest = null as ReturnType<typeof parseUpdateManifest>;
-        let lastErr: unknown = null;
-
-        for (const candidateUrl of candidates) {
-          try {
-            const rawJson = await fetchNativeUpdateManifest(candidateUrl);
-            const parsed = parseUpdateManifest(rawJson);
-            if (parsed) {
-              manifest = parsed;
-              workingMirrorPrefixRef.current = extractMirrorPrefix(candidateUrl);
-              break;
-            }
-          } catch (err) {
-            lastErr = err;
-          }
+        const { manifest, url: winningUrl } = await raceManifestFetch(
+          racePlan,
+          fetchNativeUpdateManifest,
+        );
+        const cdnHost = extractJsDelivrHost(winningUrl);
+        if (cdnHost) {
+          winningCdnHostRef.current = cdnHost;
         }
-
-        if (!manifest) {
-          if (lastErr) throw lastErr;
-          if (!silent) {
-            showToast('更新清单格式无效，请确认 GitHub Release 已发布', false);
-          }
-          return;
-        }
+        workingMirrorPrefixRef.current = extractMirrorPrefix(winningUrl);
 
         const now = new Date();
         const hh = String(now.getHours()).padStart(2, '0');
@@ -1156,8 +1142,9 @@ export default function App() {
 
     try {
       if (pendingUpdate.kind === 'ota') {
-        const bundleUrls = applyMirrorPrefixToUrl(
+        const bundleUrls = buildAssetFallbackUrls(
           pendingUpdate.manifest.webBundleUrl,
+          winningCdnHostRef.current,
           workingMirrorPrefixRef.current,
         );
         let applied = false;
@@ -1169,6 +1156,10 @@ export default function App() {
               pendingUpdate.manifest.webVersion,
               (evt) => setUpdateProgress(evt),
             );
+            const cdnHost = extractJsDelivrHost(candidateUrl);
+            if (cdnHost) {
+              winningCdnHostRef.current = cdnHost;
+            }
             workingMirrorPrefixRef.current = extractMirrorPrefix(candidateUrl);
             applied = true;
             break;
@@ -1188,8 +1179,9 @@ export default function App() {
         setPendingUpdate(null);
         showToast(`已在线更新至 v${pendingUpdate.manifest.versionName}`, false);
       } else {
-        const apkUrls = applyMirrorPrefixToUrl(
+        const apkUrls = buildAssetFallbackUrls(
           pendingUpdate.manifest.apkUrl,
+          winningCdnHostRef.current,
           workingMirrorPrefixRef.current,
         );
         let res: { started: boolean; needsInstallPermission?: boolean } | null = null;
@@ -1199,6 +1191,10 @@ export default function App() {
             res = await downloadAndInstallNativeApk(candidateUrl, (evt) =>
               setUpdateProgress(evt),
             );
+            const cdnHost = extractJsDelivrHost(candidateUrl);
+            if (cdnHost) {
+              winningCdnHostRef.current = cdnHost;
+            }
             workingMirrorPrefixRef.current = extractMirrorPrefix(candidateUrl);
             break;
           } catch (err) {
