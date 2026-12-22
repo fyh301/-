@@ -663,6 +663,20 @@ export function SmartCleanView({
     }
   };
 
+  const handleToggleClusterSelectAll = (clusterIds: string[]) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      const isClusterAllSelected =
+        clusterIds.length > 0 && clusterIds.every((id) => next.has(id));
+      if (isClusterAllSelected) {
+        clusterIds.forEach((id) => next.delete(id));
+      } else {
+        clusterIds.forEach((id) => next.add(id));
+      }
+      return next;
+    });
+  };
+
   const handleKeepIds = (ids: string[]) => {
     if (ids.length === 0) return;
     setDismissedIds((prev) => {
@@ -723,26 +737,14 @@ export function SmartCleanView({
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => handleKeepIds(currentCategoryItems.map((p) => p.id))}
-            disabled={currentCategoryItems.length === 0}
-            aria-label="全部保留并跳过"
-            className="frost-card w-11 h-11 rounded-full inline-flex items-center justify-center text-[#101828] dark:text-white disabled:opacity-40 transition-all"
-          >
-            <ShieldCheck className="w-5 h-5" aria-hidden="true" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSortDesc((v) => !v)}
-            aria-label={sortDesc ? '当前按时间倒序，点击切换正序' : '当前按时间正序，点击切换倒序'}
-            className="frost-card w-11 h-11 rounded-full inline-flex items-center justify-center text-[#101828] dark:text-white transition-all"
-          >
-            <ArrowUpDown className="w-4 h-4" aria-hidden="true" />
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => setSortDesc((v) => !v)}
+          aria-label={sortDesc ? '当前按时间倒序，点击切换正序' : '当前按时间正序，点击切换倒序'}
+          className="frost-card w-11 h-11 rounded-full inline-flex items-center justify-center text-[#101828] dark:text-white transition-all shrink-0"
+        >
+          <ArrowUpDown className="w-4 h-4" aria-hidden="true" />
+        </button>
       </div>
 
       {/* Similarity Sensitivity Mode Selector (Instant Re-cluster on 相似照片 detail page) */}
@@ -825,6 +827,9 @@ export function SmartCleanView({
               selectedIds.has(id),
             );
             const hasSelection = clusterSelectedIds.length > 0;
+            const clusterAllSelected =
+              clusterIds.length > 0 &&
+              clusterSelectedIds.length === clusterIds.length;
 
             return (
               <section
@@ -832,13 +837,28 @@ export function SmartCleanView({
                 className="frost-card rounded-[24px] p-3.5 sm:p-4 space-y-3"
               >
                 {/* Cluster Header */}
-                <div className="flex items-center justify-between gap-2 px-0.5">
-                  <h2 className="text-base font-bold font-mono-num text-[#101828] dark:text-white truncate">
-                    {cluster.timestampLabel}
-                  </h2>
-                  <span className="text-xs font-medium font-mono-num text-[#667085] dark:text-[#9AA6B2] shrink-0">
-                    {cluster.photos.length} 张
-                  </span>
+                <div className="flex items-center justify-between gap-1.5 px-0.5">
+                  <div className="flex items-baseline gap-1.5 min-w-0">
+                    <h2 className="text-[14px] sm:text-base font-bold font-mono-num text-[#101828] dark:text-white truncate">
+                      {cluster.timestampLabel}
+                    </h2>
+                    <span className="text-[11px] sm:text-xs font-medium font-mono-num text-[#667085] dark:text-[#9AA6B2] shrink-0">
+                      {cluster.photos.length} 张
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid={`cluster-select-all-${cluster.groupId}`}
+                    onClick={() => handleToggleClusterSelectAll(clusterIds)}
+                    aria-pressed={clusterAllSelected}
+                    className={`px-2.5 py-1 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-all active:scale-95 ${
+                      clusterAllSelected
+                        ? 'bg-[#1677FF] text-white shadow-xs'
+                        : 'bg-[#EFF4FA] dark:bg-white/10 text-[#1677FF] dark:text-[#60A5FA] hover:bg-[#E2ECF7] dark:hover:bg-white/15'
+                    }`}
+                  >
+                    {clusterAllSelected ? '取消全选' : '全选'}
+                  </button>
                 </div>
 
                 {/* 3-Column Square Grid */}
@@ -1060,32 +1080,20 @@ export function SmartCleanView({
               )}
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                disabled={activeSelectedIds.length === 0}
-                onClick={() => handleKeepIds(activeSelectedIds)}
-                aria-label="保留并跳过已选项目"
-                className="frost-card w-[46px] h-[46px] rounded-full inline-flex items-center justify-center text-[#101828] dark:text-white disabled:opacity-40 shadow-md active:scale-95 transition-all"
-              >
-                <ShieldCheck className="w-5 h-5" aria-hidden="true" />
-              </button>
-
-              <button
-                type="button"
-                data-testid="smart-detail-delete-btn"
-                disabled={activeSelectedIds.length === 0}
-                onClick={() => handleDeleteIds(activeSelectedIds)}
-                aria-label={`删除已选 ${activeSelectedIds.length} 项`}
-                className={`w-[46px] h-[46px] rounded-full inline-flex items-center justify-center shadow-md active:scale-95 transition-all disabled:opacity-40 ${
-                  activeSelectedIds.length > 0
-                    ? 'bg-[#D93848] text-white'
-                    : 'frost-card text-[#667085] dark:text-[#9AA6B2]'
-                }`}
-              >
-                <Trash2 className="w-5 h-5" aria-hidden="true" />
-              </button>
-            </div>
+            <button
+              type="button"
+              data-testid="smart-detail-delete-btn"
+              disabled={activeSelectedIds.length === 0}
+              onClick={() => handleDeleteIds(activeSelectedIds)}
+              aria-label={`删除已选 ${activeSelectedIds.length} 项`}
+              className={`w-[46px] h-[46px] rounded-full inline-flex items-center justify-center shadow-md active:scale-95 transition-all disabled:opacity-40 shrink-0 ${
+                activeSelectedIds.length > 0
+                  ? 'bg-[#D93848] text-white'
+                  : 'frost-card text-[#667085] dark:text-[#9AA6B2]'
+              }`}
+            >
+              <Trash2 className="w-5 h-5" aria-hidden="true" />
+            </button>
           </div>
         </div>
       )}
